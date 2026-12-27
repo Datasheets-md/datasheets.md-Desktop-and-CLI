@@ -70,6 +70,7 @@ dsmd flag-removal SN74HC00X -m "not in the datasheet"   # suggest dropping a pub
 dsmd pdf SN74HC00N                    # PDF into .dsmd/cache/
 dsmd package SN74HC00N                # draw the package, with your unpushed edits, into its package.png
 dsmd open SN74HC00N                   # the part's web page
+dsmd changelog                        # what changed in each release (--since 1.2.33)
 dsmd categories                       # catalogue category ids, for mapping files
 dsmd feedback "a setting I need"      # tell the datasheets.md team (--kind bug|suggestion)
 dsmd gui                              # the desktop app (needs datasheets-md-gui)

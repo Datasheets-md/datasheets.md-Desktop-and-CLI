@@ -1125,6 +1125,16 @@ def categories(client):
     return client.get("/workspace/mappings/system-categories/")["categories"]
 
 
+def changelog(client, since=None):
+    """{"app_version", "releases": [{"version", "date", "changes"}]}: the server's releases, newest first."""
+    try:
+        return client.get("/changelog/", params={"since": since} if since else None)
+    except ApiError as exc:
+        if exc.status == 404:
+            raise ApiError("this server has no changelog yet", 404) from None
+        raise
+
+
 FEEDBACK_KINDS = ("bug", "suggestion", "praise", "other")
 
 

@@ -488,6 +488,9 @@ When a command ends with `dsmd <version> is available ... run: dsmd update`
 
 ## When something is missing
 
+`dsmd changelog` lists what changed in each release, newest first (`--since 1.2.33`:
+only later ones). Read it when a command or a file behaves differently than before.
+
 If a setting, parameter, category or command you need does not exist, or the
 server refuses something that should work, tell the datasheets.md team:
 

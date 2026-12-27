@@ -336,6 +336,18 @@ def cmd_categories(args, out):
                                 + (f"  [{r['parts']} parts]" if r["parts"] else "") for r in rows))
 
 
+def cmd_changelog(args, out):
+    try:
+        _, client = _repo_client(args)
+    except RepoError:                       # outside a working copy
+        client = _client(args.server)
+    log = sync.changelog(client, args.since)
+    lines = [f"The server runs {log['app_version']}, this is dsmd {__version__}"]
+    for release in log["releases"]:
+        lines += ["", f"{release['version']}  {release['date']}", *(f"  - {change}" for change in release["changes"])]
+    out.result({**log, "dsmd": __version__}, "\n".join(lines))
+
+
 def cmd_feedback(args, out):
     try:
         _, client = _repo_client(args)
@@ -474,6 +486,9 @@ def parser():
     add("pdf", cmd_pdf, "print the path of a part's PDF: its family folder's copy, "
                         "or a download into .dsmd/cache when dsmd.toml has pdf = false").add_argument("part")
     add("open", cmd_open, "open a part's web page").add_argument("part")
+    cmd = add("changelog", cmd_changelog, "what changed in each release of the server and of dsmd, newest first")
+    cmd.add_argument("--since", metavar="VERSION", help="only the server releases after this one, such as 1.2.33")
+    cmd.add_argument("--server")
     add("categories", cmd_categories, "list the catalogue categories (the ids a mapping file's category_map uses)")
     cmd = add("feedback", cmd_feedback, "tell the datasheets.md team about a bug or a missing setting")
     cmd.add_argument("message", nargs="+")
