@@ -1062,6 +1062,7 @@ class Window(QMainWindow):
         self.statusBar().hide()
         self.timer = QTimer(self, interval=1000, timeout=self.tick)
         QTimer(self, interval=60_000, timeout=self.show_pull_time).start()
+        QTimer(self, interval=15_000, timeout=self.finish_library).start()
         # An app left open is told too, not only at start (the check is cached for the hour)
         QTimer(self, interval=update.CHECK_EVERY * 1000, timeout=self.check_update).start()
         self.title = None
@@ -1177,6 +1178,24 @@ class Window(QMainWindow):
         worker.finished.connect(lambda: self.background.remove(worker))
         self.background.append(worker)
         worker.start()
+
+    def finish_library(self):
+        """A pulled library waits for a file Altium or KiCad holds: try again, no server involved."""
+        repo = self.repo
+        if not repo or not repo.state.get("library_waiting") or self.busy() or self.background:
+            return
+
+        def job(say):
+            with repo.lock():
+                return sync.finish_library(repo)
+
+        def done(finished):
+            if finished:
+                self.say("The CAD library is updated")
+                self.alert.show_message("The CAD library is updated.")
+            if self.repo is repo:
+                self.refresh()
+        self.run_background(job, done, lambda message: None)
 
     def busy(self):
         return bool(self.worker and self.worker.isRunning())
@@ -1777,6 +1796,8 @@ class Window(QMainWindow):
                 for e in r["errors"] or [{"error": "rejected"}]:
                     rejected.append(f"{r['path']}/{e.get('file') or ''}:{e.get('line') or ''} {e['error']}")
                     self.say(f"rejected {rejected[-1]}")
+            if result.get("library_error"):
+                self.say(f"warning {result['library_error']}")
             if result["stale"] or rejected:
                 self.alert.show_message(f"{len(result['applied'])} pushed; {len(result['stale'])} changed on the "
                                         f"server (pull, then push again), {len(result['rejected'])} rejected.",

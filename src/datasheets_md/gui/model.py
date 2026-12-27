@@ -48,6 +48,9 @@ def notices(report):
     lines = []
     if report.get("incomplete"):
         lines.append(f"The clone did not finish. Continue it with: {report['incomplete']}")
+    elif report.get("library_waiting"):
+        lines.append(f"The new CAD library is ready, but {report['library_waiting']} is in use, probably by your CAD "
+                     "tool. It goes in as soon as the file is free; until then the previous one stays.")
     elif report.get("library_missing"):
         lines.append("The CAD library is not built yet. Pull to build it.")
     states = {r["state"] for r in changes(report)}

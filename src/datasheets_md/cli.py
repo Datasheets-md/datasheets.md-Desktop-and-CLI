@@ -144,6 +144,9 @@ def cmd_status(args, out):
     lines += [_upstream_line(n) for n in report["upstream"]]
     if report["incomplete"]:
         lines.append(f"The clone did not finish; continue it with: {report['incomplete']}")
+    elif report["library_waiting"]:
+        lines.append(f"The new library/ is ready, but {report['library_waiting']} is in use; close the program that "
+                     "has it open and run dsmd pull")
     elif report["library_missing"]:
         lines.append("library/ is not built; run dsmd pull --library")
     if report["clean"]:
@@ -195,8 +198,10 @@ def cmd_push(args, out):
         pulled = result["pull"]
         lines.append(f"pulled    {pulled['new_parts']} new parts (rows added to ordering.csv)")
         lines += [f"warning   {w}" for w in pulled["warnings"]]
+    if result.get("library_error"):
+        lines.append(f"warning   {result['library_error']}")
     out.result(result, "\n".join(lines) or "Nothing to push.")
-    return EXIT_PARTIAL if result["stale"] or result["rejected"] else EXIT_OK
+    return EXIT_PARTIAL if result["stale"] or result["rejected"] or result.get("library_error") else EXIT_OK
 
 
 def cmd_upstream(args, out):

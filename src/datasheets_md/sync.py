@@ -17,6 +17,7 @@ import yaml
 
 from . import __version__, library
 from .http import ApiError
+from .staged import LibraryInUse
 from .merge import has_conflict, merge
 from .repo import Repo, RepoError
 
@@ -641,29 +642,55 @@ def build_library(repo, client, say=_quiet):
         say(f"The workspace's CAD tool is {CAD_TOOL_NAMES.get(tool, tool)}, which dsmd cannot build yet; "
             "building the KiCad library")
     repo.state["library_pending"] = True
+    repo.state.pop("library_waiting", None)
     repo.save()
     dirty = repo.state.get("library_dirty") or {"changed": [], "gone": []}
     # the SQLite rows come from the pulled part files (the base copy, the server's version)
     components = [library.read_component(repo.read(repo.base(f"{entry['path']}/part.yaml")),
                                          repo.read(repo.base(f"{entry['path']}/parameters.jsonl")))
                   for entry in repo.parts().values()]
-    result = library.build(client, str(repo.working(LIBRARY_DIR)), components=components,
-                           formats=formats, sqlite=cfg["sqlite"],
-                           cache_dir=str(repo.dot / "cache"), say=say,
-                           delta={"epoch": repo.state.get("cad_epoch"), **dirty})
-    repo.state["library"] = result["files"]
-    repo.state["library_outputs"] = {"cad": formats, "sqlite": cfg["sqlite"]}
-    repo.state["library_epoch"] = repo.state.get("cad_epoch")
-    for key in ("library_pending", "library_dirty"):
+    built = {"library_outputs": {"cad": formats, "sqlite": cfg["sqlite"]}, "library_epoch": repo.state.get("cad_epoch")}
+    try:
+        result = library.build(client, str(repo.working(LIBRARY_DIR)), components=components,
+                               formats=formats, sqlite=cfg["sqlite"],
+                               cache_dir=str(repo.dot / "cache"), say=say,
+                               delta={"epoch": repo.state.get("cad_epoch"), **dirty})
+    except LibraryInUse as exc:
+        built["library"] = exc.files
+        repo.state["library_waiting"] = {"file": exc.name, "dirty": repo.state.get("library_dirty"), "built": built}
+        repo.save()
+        raise
+    _library_built(repo, {**built, "library": result["files"]})
+    return result
+
+
+def _library_built(repo, built):
+    repo.state.update(built)
+    for key in ("library_pending", "library_dirty", "library_waiting"):
         repo.state.pop(key, None)
     repo.save()
-    return result
+
+
+def finish_library(repo):
+    """Put the library that waits for a file in use in place, without asking the server. False when
+    none waits or a pull has changed parts since; LibraryInUse while the file is still held."""
+    repo.load()                 # another dsmd may have pulled
+    waiting = repo.state.get("library_waiting")
+    if not waiting or waiting["dirty"] != repo.state.get("library_dirty"):
+        return False
+    if not library.staging(str(repo.working(LIBRARY_DIR)), str(repo.dot / "cache")).swap(wait=0):
+        return False
+    _library_built(repo, waiting["built"])
+    return True
 
 
 def _try_library(repo, client, say):
     """Build library/; a server failure is a message, not an error: the parts and datasheets are in place."""
     try:
         build_library(repo, client, say)
+    except LibraryInUse as exc:
+        return (f"library/ was not updated: {exc}. The previous library is still in place; the new one is ready and "
+                "goes in with the next dsmd pull, or by itself in the desktop app")
     except ApiError as exc:
         return f"library/ was not built ({exc}); the parts and datasheets are in place, retry with dsmd pull --library"
     return None
@@ -765,7 +792,7 @@ def status(repo):
             "server": repo.state["server"], "parts": parts, "settings": settings, "datasheets": datasheets,
             "families": families, "untracked": untracked, "generated_edited": generated,
             "upstream": upstream_notes(repo), "incomplete": _resume_command(repo) if incomplete else None,
-            "library_missing": missing,
+            "library_missing": missing, "library_waiting": (repo.state.get("library_waiting") or {}).get("file"),
             "nothing_to_push": not (parts or settings or datasheets or families or generated),
             "clean": not (parts or settings or datasheets or families or generated or incomplete or missing)}
 
@@ -924,7 +951,7 @@ def push(repo, client, message, say=_quiet):
         result["pull"] = pull(repo, client, say=say)
     elif cad_changed:
         _mark_library(repo, cad_parts)
-        build_library(repo, client, say)
+        result["library_error"] = _try_library(repo, client, say)
     return result
 
 

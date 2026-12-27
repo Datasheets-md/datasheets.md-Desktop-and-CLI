@@ -6,7 +6,7 @@ points at it, the merged symbol library, the footprint folder and the project
 lib-tables. The SQLite rows come from `workspace/cad-library/database/`, built by the
 server under the workspace's CAD mapping (its categories, its columns, price
 and stock); the parts come from `workspace/cad-library/files/`.
-Everything here is generated.
+Everything here is generated, and put in place by `staged.py`, so a CAD tool can have it open.
 
 The Altium library is `datasheets.SchLib` + `datasheets.PcbLib`, joined (`altium.py`)
 from each part's own files, which `cad-library/files?ecad=altium` links. They are kept in
@@ -27,6 +27,7 @@ import yaml
 
 from . import altium, cadence
 from .http import ApiError
+from .staged import LibraryInUse, Staged
 
 LIB = "datasheets"
 SQLITE = f"{LIB}.sqlite"
@@ -38,7 +39,14 @@ DBLIB = f"{LIB}.DbLib"
 ALTIUM_COLUMNS = ["Library Ref", "Library Path", "Footprint Ref", "Footprint Path"]
 # The pair Altium lists under a component's Links.
 ALTIUM_LINK_COLUMNS = ["ComponentLink1Description", "ComponentLink1URL"]
-CAD_FORMATS = ("kicad", "altium", "concept_hdl")       # what build() can make, in build order
+# What build() can make, in build order, and the files and folders ("/") each writes to library/.
+# A build writes only through `Staged`, which refuses a file that is not listed here.
+OUTPUTS = {
+    "kicad": (DBL, f"{LIB}.kicad_sym", "sym-lib-table", "fp-lib-table", f"{LIB}.pretty/"),
+    "altium": (*ALTIUM_FILES, DBLIB, ALTIUM_SQLITE),
+    "concept_hdl": (f"{cadence.FOLDER}/",),
+}
+CAD_FORMATS = tuple(OUTPUTS)
 _LABELS = {"altium": "Altium ", "concept_hdl": "Cadence "}
 NO_CADENCE = "this server does not export Cadence libraries; set cad in dsmd.toml to another format"
 DOWNLOADS = 8
@@ -251,23 +259,16 @@ def _row(comp, columns, delivered):
     return row
 
 
-def _remove_sqlite(path):
-    for suffix in ("", "-wal", "-shm"):
-        try:
-            os.remove(path + suffix)
-        except FileNotFoundError:
-            pass
-
-
 def write_sqlite(path, components, columns, delivered, altium=False):
-    """Rewrite the database: one table per category keyed by IPN, with Altium's link columns
+    """Write a new database: one table per category keyed by IPN, with Altium's link columns
     when `altium`. A table gets only the `columns` its own parts fill. Returns {table: those columns}."""
     tables = {}
     for comp in components:
         if comp["part_number"]:
             name = sanitize_table(comp["category"] or "") or "Uncategorized"
             tables.setdefault(name, []).append(_row(comp, set(columns), delivered))
-    _remove_sqlite(path)
+    if os.path.exists(path):
+        os.remove(path)
     conn, out = sqlite3.connect(path), {}
     try:
         cur = conn.cursor()
@@ -486,13 +487,8 @@ def _altium_files(client, parts, cache_dir, say):
     return out
 
 
-def _remove_cadence(out_dir):
-    shutil.rmtree(os.path.join(out_dir, cadence.FOLDER), ignore_errors=True)
-
-
-def build_cadence(client, out_dir, cache_dir, components, say=print, delta=None):
-    """library/cadence/ (`cadence.assemble`). Only files whose content changed are written, so a
-    pull leaves alone what Allegro has open. Returns ({relpath: sha256}, symbols, footprints);
+def build_cadence(client, stage, cache_dir, components, say=print, delta=None):
+    """library/cadence/ (`cadence.assemble`). Returns ({relpath: sha256}, symbols, footprints);
     the cells' many files are not in the hashes."""
     try:
         entries = cad_entries(client, cache_dir, "concept_hdl", delta, say)
@@ -508,44 +504,20 @@ def build_cadence(client, out_dir, cache_dir, components, say=print, delta=None)
     wanted, symbols, footprints, notes = cadence.assemble(entries, files, rows)
     for note in notes:
         say(f"  library/ {note}")
-    folder, hashes = os.path.join(out_dir, cadence.FOLDER), {}
+    hashes = {}
     for path, data in wanted.items():
-        target = os.path.join(folder, *path.split("/"))
-        try:
-            with open(target, "rb") as fh:
-                same = fh.read() == data
-        except OSError:
-            same = False
-        if not same:
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with open(target, "wb") as fh:
-                fh.write(data)
+        digest = stage.put(f"{cadence.FOLDER}/{path}", data)
         if not path.startswith(f"{cadence.LIB}/"):
-            hashes[f"{cadence.FOLDER}/{path}"] = hashlib.sha256(data).hexdigest()
-    for base, _, names in os.walk(folder, topdown=False):
-        for name in names:
-            path = os.path.join(base, name)
-            if os.path.relpath(path, folder).replace(os.sep, "/") not in wanted:
-                os.remove(path)
-        if not os.listdir(base):
-            os.rmdir(base)
+            hashes[f"{cadence.FOLDER}/{path}"] = digest
     return hashes, symbols, footprints
 
 
-def _remove_altium(out_dir):
-    for name in (*ALTIUM_FILES, DBLIB):
-        if os.path.exists(os.path.join(out_dir, name)):
-            os.remove(os.path.join(out_dir, name))
-    _remove_sqlite(os.path.join(out_dir, ALTIUM_SQLITE))
-
-
-def build_altium(client, out_dir, cache_dir, say=print, delta=None):
+def build_altium(client, stage, cache_dir, say=print, delta=None):
     # cache_dir: the build's cache; the Altium files are kept in its altium/, the entries in entries/
     """datasheets.SchLib + datasheets.PcbLib. Returns ({relpath: sha256}, symbols, footprints,
     {part_number: {altium_symbol, altium_footprint}})."""
     parts = cad_entries(client, cache_dir, "altium", delta, say)
     files = _altium_files(client, parts, os.path.join(cache_dir, "altium"), say)
-    _remove_altium(out_dir)
     if not any(sch or pcb for sch, pcb in files):
         return {}, 0, 0, {}
     schlib, pcblib, notes, links = altium.merge(files)
@@ -553,28 +525,14 @@ def build_altium(client, out_dir, cache_dir, say=print, delta=None):
                  for part, (symbol, footprint) in zip(parts, links) if part.get("part_number")}
     for note in notes:
         say(f"  library/ {note}")
-    hashes = {}
-    for name, data in zip(ALTIUM_FILES, (schlib, pcblib)):
-        if data:
-            with open(os.path.join(out_dir, name), "wb") as fh:
-                fh.write(data)
-            hashes[name] = hashlib.sha256(data).hexdigest()
+    hashes = {name: stage.put(name, data) for name, data in zip(ALTIUM_FILES, (schlib, pcblib)) if data}
     return (hashes, sum(1 for sch, _ in files if sch), len(altium.footprint_names(pcblib)) if pcblib else 0,
             delivered)
 
 
-def _write(path, text):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="") as fh:
-        fh.write(text)
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _remove_kicad(out_dir):
-    for name in (DBL, f"{LIB}.kicad_sym", *_lib_tables()):
-        if os.path.exists(os.path.join(out_dir, name)):
-            os.remove(os.path.join(out_dir, name))
-    shutil.rmtree(os.path.join(out_dir, f"{LIB}.pretty"), ignore_errors=True)
+def staging(out_dir, cache_dir):
+    return Staged(out_dir, os.path.join(cache_dir, "staged"), (SQLITE,),
+                  [name for names in OUTPUTS.values() for name in names])
 
 
 def build(client, out_dir, *, components=(), formats=("kicad",), sqlite=True, cache_dir=None, delta=None,
@@ -583,19 +541,18 @@ def build(client, out_dir, *, components=(), formats=("kicad",), sqlite=True, ca
     parameter database of `components` (read_component); a format not asked for is removed. `delta` (cad_entries) re-reads
     only the changed parts' CAD. Returns {"files": {relpath: sha256}, "components", "tables",
     "symbols", "footprints"} -- the hashes of the outputs, so `status` can tell when one was
-    edited by hand."""
+    edited by hand. Raises LibraryInUse, with library/ as it was and the new one staged, when a
+    program holds a file (`staging(...).swap()` tries again)."""
     kicad, altium, allegro = "kicad" in formats, "altium" in formats, "concept_hdl" in formats
     cache_dir = cache_dir or os.path.join(out_dir, ".cad-cache")
     for name, wanted in (("kicad", kicad), ("altium", altium), ("concept_hdl", allegro)):
         if not wanted:              # entries not kept up to date while a format is off
             shutil.rmtree(os.path.join(cache_dir, "entries", name), ignore_errors=True)
-    if not kicad:
-        _remove_kicad(out_dir)
-    if not altium:
-        _remove_altium(out_dir)
-    if not allegro:
-        _remove_cadence(out_dir)
+    stage = staging(out_dir, cache_dir)
+    stage.reset()
     if not (kicad or altium or allegro or sqlite):
+        stage.seal()
+        stage.swap()
         return {"files": {}, "components": 0, "tables": 0, "symbols": 0, "footprints": 0}
     os.makedirs(out_dir, exist_ok=True)
     say("Building library/...")
@@ -608,58 +565,60 @@ def build(client, out_dir, *, components=(), formats=("kicad",), sqlite=True, ca
         head = client.get("/workspace/cad-library/database/", params={"ecad": "altium", "limit": 1}).get("mapping")
         if (head or {}).get("id") != (mapping or {}).get("id"):
             (alt_components, alt_mapping), alt_sqlite = fetch_rows(client, "altium", say), ALTIUM_SQLITE
-    if alt_sqlite == SQLITE:
-        _remove_sqlite(os.path.join(out_dir, ALTIUM_SQLITE))
     parts = cad_entries(client, cache_dir, "kicad", delta, say) if kicad else []
     delivered = ref_map(parts) if kicad else {}
     columns = param_columns(components, mapping)
     hashes, symbols, footprints = {}, 0, 0
+
+    def put(rel, text):
+        return stage.put(rel, text.encode("utf-8"))
+
     if altium:
-        written, altium_symbols, altium_footprints, links = build_altium(client, out_dir, cache_dir, say, delta)
+        written, altium_symbols, altium_footprints, links = build_altium(client, stage, cache_dir, say, delta)
         hashes.update(written)
         for part_number, entry in links.items():
             delivered.setdefault(part_number, {}).update(entry)
         say(f"library/ Altium: {altium_symbols} symbols in {ALTIUM_FILES[0]}, "
             f"{altium_footprints} footprints in {ALTIUM_FILES[1]}")
-    tables = write_sqlite(os.path.join(out_dir, SQLITE), components, columns, delivered, altium=altium)
+    tables = write_sqlite(stage.path(SQLITE), components, columns, delivered, altium=altium)
     alt_tables = tables if alt_sqlite == SQLITE else write_sqlite(
-        os.path.join(out_dir, alt_sqlite), alt_components, param_columns(alt_components, alt_mapping), delivered,
+        stage.path(alt_sqlite), alt_components, param_columns(alt_components, alt_mapping), delivered,
         altium=True)
     if altium and hashes and sqlite:
-        hashes[DBLIB] = _write(os.path.join(out_dir, DBLIB),
-                               dblib_document(alt_tables, os.path.abspath(os.path.join(out_dir, alt_sqlite))))
+        hashes[DBLIB] = put(DBLIB, dblib_document(alt_tables, os.path.abspath(os.path.join(out_dir, alt_sqlite))))
     if kicad:
-        hashes[DBL] = _write(os.path.join(out_dir, DBL), json.dumps(dbl_document(tables), indent=4))
+        hashes[DBL] = put(DBL, json.dumps(dbl_document(tables), indent=4))
         if parts:
-            hashes[f"{LIB}.kicad_sym"] = _write(os.path.join(out_dir, f"{LIB}.kicad_sym"), merge_symbols(parts))
+            hashes[f"{LIB}.kicad_sym"] = put(f"{LIB}.kicad_sym", merge_symbols(parts))
             symbols = sum(1 for p in parts if (p.get("kicad_sym") or "").strip())
-        pretty = os.path.join(out_dir, f"{LIB}.pretty")
-        for name in os.listdir(pretty) if os.path.isdir(pretty) else []:
-            os.remove(os.path.join(pretty, name))
         # a footprint names its 3D model `./<name>.step`: the STEP goes next to it
         models, fresh = _cached_files(client, parts, (".step", ".stp"), os.path.join(cache_dir, "kicad"))
         for part, named in zip(parts, models):
             name = _footprint_name(part.get("footprint_ref") or "")
             if name and part.get("kicad_mod"):
-                hashes[f"{LIB}.pretty/{name}.kicad_mod"] = _write(os.path.join(pretty, f"{name}.kicad_mod"),
-                                                                 part["kicad_mod"])
+                rel = f"{LIB}.pretty/{name}.kicad_mod"
+                hashes[rel] = put(rel, part["kicad_mod"])
                 for model, data in named.items():
-                    with open(os.path.join(pretty, model), "wb") as fh:
-                        fh.write(data)
-                    hashes[f"{LIB}.pretty/{model}"] = hashlib.sha256(data).hexdigest()
+                    hashes[f"{LIB}.pretty/{model}"] = stage.put(f"{LIB}.pretty/{model}", data)
         footprints = sum(1 for key in hashes if key.endswith(".kicad_mod"))
         step = sum(1 for key in hashes if key.lower().endswith((".step", ".stp")))
         say(f"  library/ 3D models: {step} ({fresh} downloaded)")
         for name, text in _lib_tables().items():
-            hashes[name] = _write(os.path.join(out_dir, name), text)
+            hashes[name] = put(name, text)
     if altium:
         symbols, footprints = symbols or altium_symbols, footprints or altium_footprints
     if allegro:
         own = fetch_rows(client, "concept_hdl", say) if fetched is not None and main != "concept_hdl" else None
-        written, cells, drawings = build_cadence(client, out_dir, cache_dir, own[0] if own else components, say, delta)
+        written, cells, drawings = build_cadence(client, stage, cache_dir, own[0] if own else components, say, delta)
         hashes.update(written)
         say(f"library/ Cadence: {cells} symbols, {drawings} footprints, {cadence.PTF}")
         symbols, footprints = symbols or cells, footprints or drawings
+    stage.seal()
+    try:
+        stage.swap()
+    except LibraryInUse as exc:
+        exc.files = hashes
+        raise
     say(f"library/: {len(components)} parts in {len(tables)} tables, {symbols} symbols, {footprints} footprints")
     return {"files": hashes, "components": len(components), "tables": len(tables),
             "symbols": symbols, "footprints": footprints}

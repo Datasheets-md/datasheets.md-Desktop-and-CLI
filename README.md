@@ -114,6 +114,12 @@ How it differs from git: one remote, no branches, no staging or local commits.
 pushed and sends the result straight back. Merges are by row key (`k`) and pin
 `id`, so edits to different rows never conflict. History lives on the server.
 
+`pull` works while your CAD tool is open. Only files whose content changed are
+replaced, all of them or none: if the tool holds one of them, the library stays as
+it was, dsmd names the file, and the desktop app puts the update in place once the
+file is free (on the command line, run `dsmd pull` again). A tool shows what it has
+already loaded until you refresh or reload the library in it.
+
 To use the library in KiCad, open `library/` as a project folder (the lib
 tables point at the symbols and footprints) or add `datasheets.kicad_dbl`
 as a database library (needs the SQLite ODBC driver). Each footprint's STEP
