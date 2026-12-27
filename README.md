@@ -43,7 +43,9 @@ To add a document to a family (a package outline, an app note, an errata), put t
 `parts/<family>/documents/` and `dsmd push`: the server digitises it, and a later `dsmd pull`
 brings `documents/<name>/` with its text and figures. Delete that folder and push to remove it.
 A PDF in `documents/public/` is added to the public library too, at once; moving a document's folder
-between the two makes it public or private.
+between the two makes it public or private. A document changes nothing on the parts unless you ask:
+`dsmd push --rerun` has the server read their parameters, pins and CAD again from the datasheet and all
+its additional documents.
 
 A clone of a large workspace can stop part way (network, Ctrl-C, a closed laptop)
 without losing what it downloaded: files reach the disk as they arrive, and running

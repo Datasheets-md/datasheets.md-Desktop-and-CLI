@@ -59,6 +59,7 @@ class FakeServer:
         self.distributors = {}
         # Attached PDFs still being digitised: {uuid: {name, status, error?}}; `stored` holds the bytes PUT.
         self.pending, self.stored, self.attached, self.removed = {}, {}, [], []
+        self.reruns = []
         self.pushes = []
         self.feedback = []
         self.reject = None
@@ -190,7 +191,9 @@ class FakeServer:
             self.attached.append(body["document_key"])
             self.pending[uuid] = {"name": ("public/" if body["make_public"] else "") + body["filename"].rsplit(".", 1)[0],
                                   "status": "digitising"}
-            return {"uuid": uuid}
+            if body.get("rerun_extraction"):
+                self.reruns.append(body["filename"])
+            return {"uuid": uuid, "rerun_requested": bool(body.get("rerun_extraction"))}
         if path == "/workspace/sync/files/":
             files = self._files()
             return {"files": {p: {"etag": etag(files[p]), "content": files[p]} for p in body["paths"] if p in files},
