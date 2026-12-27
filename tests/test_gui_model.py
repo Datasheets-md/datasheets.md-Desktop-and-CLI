@@ -1,5 +1,5 @@
 """What the desktop app shows, from sync's reports: no Qt needed."""
-from conftest import PATH, SHEET
+from conftest import MD, PATH
 
 from datasheets_md import sync
 from datasheets_md.gui import model
@@ -10,7 +10,7 @@ def test_changes_lists_every_changed_file_with_its_badge(repo):
     params = repo.working(f"{PATH}/parameters.jsonl")
     params.write_text(params.read_text().replace('"1.9"', '"2.1"'))
     repo.working(f"{PATH}/pins.csv").unlink()
-    sheet = repo.working(f"{SHEET}/datasheet.md")
+    sheet = repo.working(MD)
     sheet.write_text(sheet.read_text() + "more\n")
     rows = model.changes(sync.status(Repo.find(repo.root)))
     by_file = {r["file"]: r for r in rows}
@@ -18,7 +18,7 @@ def test_changes_lists_every_changed_file_with_its_badge(repo):
     assert by_file["parameters.jsonl"]["part"] == "SN74HC00N"
     assert by_file["parameters.jsonl"]["uuid"]
     assert by_file["pins.csv"]["badge"] == "del"
-    assert by_file["datasheet.md"]["part"] == "SN74HC00x_TI" and by_file["datasheet.md"]["uuid"] is None
+    assert by_file["sn74hc00.md"]["part"] == "SN74HC00x_TI" and by_file["sn74hc00.md"]["uuid"] is None
     assert model.can_push(rows)
 
 

@@ -10,9 +10,9 @@ shell; add `--json` to any command for machine-readable output.
 3. Edit only these files:
    - `parts/<family>/<PN>/parameters.jsonl` -- one parameter row per line.
    - `parts/<family>/<PN>/pins.csv` -- one physical pin per line; `source` is the
-     element id in `datasheet.md` the pin was read from.
+     element id in the digitised datasheet the pin was read from.
    - `parts/<family>/<PN>/cad.yaml` -- the part's CAD configuration.
-   - `parts/<family>/datasheet.md` and `parts/<family>/documents/<name>/datasheet.md`
+   - `parts/<family>/<PDF name>.md` and `parts/<family>/documents/<name>/<name>.md`
      -- the digitised text of the family's datasheet and of its other documents
      (app notes, errata), to fix what the OCR misread (see below).
    - `parts/<family>/family.yaml` and `parts/<family>/ordering.csv` -- what belongs
@@ -20,10 +20,11 @@ shell; add `--json` to any command for machine-readable output.
      datasheet tables both are read from (see "The family's files" below).
 
    `parts/<family>/` is one folder per family (`<family name>_<manufacturer>`),
-   holding its parts' folders and the family's `datasheet.md`, `images/` and
+   holding its parts' folders and the family's digitised datasheet, `images/` and
    original PDF (unless `dsmd.toml` sets `pdf = false`). Each additional
-   document of the family has the same three in `documents/<pdf name>/`
-   (`documents:` in `part.yaml` lists them).
+   document of the family has the same three in `documents/<name>/`
+   (`documents:` in `part.yaml` lists them). A PDF you put in `documents/`
+   becomes one (see "Adding documents" below).
    - `settings/mappings/<id>-<name>.yaml`, `settings/symbol_style.yaml` -- the
      workspace's settings (see below; owner or admin only).
 4. `dsmd diff` -- and show the diff to the user before pushing.
@@ -40,7 +41,7 @@ shell; add `--json` to any command for machine-readable output.
 - Keep `k` (parameters.jsonl) and `id` (pins.csv) unchanged on rows you edit;
   they are how the server knows which row you mean. A new row has no `k`; a
   new pin has an empty `id`.
-- A part's digitised PDF is the `datasheet.md` in its family folder, one
+- A part's digitised datasheet is the `<PDF name>.md` in its family folder, one
   level above the part's own folder (`datasheet:` in `part.yaml` points at it;
   null until the PDF is digitised), shared by every part of the family. Its
   `{{para:<id> ...}}`, `{{table:<id> ...}}`, `{{row:<id> ...}}` and
@@ -57,7 +58,7 @@ shell; add `--json` to any command for machine-readable output.
 - Never edit `library/` (generated) or `part.yaml` (read-only); `push`
   refuses them. Nor `distributors.yaml`: it is never pushed, and the next pull
   that brings a new one overwrites it. `dsmd restore <path>` undoes a local edit.
-- In `datasheet.md` change the text under a `{{para:...}}`, `{{table:...}}`
+- In a digitised document change the text under a `{{para:...}}`, `{{table:...}}`
   or `{{figure:...}}` line (a figure's text is its caption). Keep every
   `## Page N` heading, `{{section:...}}` line and marker line as pulled and in
   its order; `push` rejects a file that moves or edits one, except:
@@ -78,7 +79,7 @@ shell; add `--json` to any command for machine-readable output.
   and, on a datasheet from the public library, is proposed to the library.
   The PDF next to it is the reference.
 - Conflict markers (`<<<<<<< local` / `=======` / `>>>>>>> server`) after a
-  pull surround one row (in `datasheet.md` one block, in a YAML file the whole
+  pull surround one row (in a digitised document one block, in a YAML file the whole
   file): keep the right side, delete the markers, push.
 
 ## Reviewing a part's CAD
@@ -89,7 +90,7 @@ top of the CAD data tab:
 
 | item | what you check | against |
 |---|---|---|
-| `package_type` | the part number comes in this package | the ordering / package table in `datasheet.md` and the `Package / Case` row |
+| `package_type` | the part number comes in this package | the ordering / package table in the digitised datasheet and the `Package / Case` row |
 | `package_dimensions` | the body and lead dimensions the footprint is built from (the `package:<key>` lines; `dsmd package` draws them) | the package drawing and the dimension table beside it |
 | `pin_table` | every pin's number, name and electrical type | the pin table; `pins.csv` |
 | `pin_map` | which pins are on the symbol and which pad each pin is | the pinout figure; `pins.csv` (`on_symbol`), `cad.yaml` (`pad_map`, `pin_map`) |
@@ -101,14 +102,14 @@ Only `review` of these lines is yours to change; their `name`, `value` and
 direct first, each `{element_id, kind, label}` (`kind`: `pin_table`,
 `pinout` figure, `package_drawing`, `land_pattern`, `ordering` table,
 `package` information, `row`); `source` repeats the first. Find an element
-with `grep -n '<element_id>' parts/<family>/datasheet.md`; a figure is also
+with `grep -rn '<element_id>' parts/<family> --include='*.md'`; a figure is also
 `images/<element_id>.png` next to it. An empty `sources` means the server
 knows no pointer for that item: look it up yourself. A part without CAD or a package drawing
 lists fewer items. To review:
 
 1. `dsmd pull`, then `dsmd confirm <part>` lists the items and their state.
 2. Compare each item with the datasheet at the elements its `sources` name
-   (`datasheet.md`, its figures in `images/`, or `dsmd pdf <part>`).
+   (the digitised datasheet, its figures in `images/`, or `dsmd pdf <part>`).
 3. If something is wrong, correct it first, in the file that holds it:
    `pins.csv` for pins, `cad.yaml` for symbol and footprint, the row in
    `parameters.jsonl` for the package type (and `source.element_id` to say
@@ -276,7 +277,7 @@ at the land pattern drawing). `"value": null` is a value not known yet;
 the `land_pattern` line lists these lines in `missing`; its
 `status` is `complete`, `incomplete`, `unusable` (`reason` says why) or
 `none` (the datasheet prints no land pattern; then it is the only line). Read each from the datasheet
-(`grep -n '<element_id>' parts/<family>/datasheet.md`, the drawing in
+(`grep -rn '<element_id>' parts/<family> --include='*.md'`, the drawing in
 `images/`), fill it in (`"nom": 0.8`, or `min` / `max` as printed), set
 `source` to the table you read it from, and push. The manufacturer's pads
 are drawn once the letters give the pad width (X), the pad length (Y) and
@@ -372,7 +373,7 @@ only), its `part_number_schema` and `ordering`:
   the schema lacks.
 - `part_number_schema.sources` and `ordering.sources` cite the datasheet: the
   table(s) the schema is read from and the ordering table(s), at most two
-  each, as `{element_id, label?}` with the table's id in `datasheet.md`. When
+  each, as `{element_id, label?}` with the table's id in the digitised datasheet. When
   a citation points at the wrong table, set the right element id.
 
 On a part copied from the public library an edit applies to the workspace at
@@ -416,6 +417,46 @@ the listings were refreshed on the server (opening the part's Distributors page
 refreshes those older than a day). You cannot refresh them from dsmd. When the
 user needs current numbers, give them the date and the part's `web_url` (in
 `part.yaml`), where opening the Distributors page fetches fresh ones.
+
+## Adding documents
+
+When the datasheet leaves something to another document (a package outline
+drawing, a land pattern, an app note, an errata), add that PDF to the family:
+
+1. Put it in the family's `documents/` folder (make the folder when there is
+   none): `parts/<family>/documents/<name>.pdf`. The file's name becomes the
+   document's name, so give it a telling one (`onsemi-318-08-SOT-23.pdf`).
+   Several at once are fine.
+2. `dsmd status` lists it as `new`; `dsmd push -m "..."` uploads it. The server
+   then digitises it, which takes minutes; `dsmd status` says `digitising`.
+3. `dsmd pull` brings `documents/<name>/` with its `<name>.md`, `images/` and
+   PDF, in place of the file you dropped. Until then a pull changes nothing. If
+   the server could not digitise it, the pull and `dsmd status` say why.
+4. Cite it like the datasheet: the element ids in its `<name>.md` go in the
+   same `source` / `sources` fields.
+
+To remove a document, delete its whole `documents/<name>/` folder and push;
+first point the rows that cite it elsewhere. `dsmd restore` undoes the deletion
+before the push.
+
+The folder says who sees a document:
+
+- `documents/` -- this workspace only.
+- `documents/public/` -- the public library too, at once and without a review.
+  It works only when a part of the family is linked to a public part
+  (`public_uuid` in `part.yaml`). Removing one removes it from the public
+  library as well, unless another workspace still has it.
+
+Put, move or delete something in `documents/public/` only when the user asked for
+that. To change who sees a document, move its whole folder, PDF included, to the
+other place and push. That removes it and uploads the PDF again, so its text is
+digitised anew and corrections made to it are lost.
+
+A document belongs to the whole family: it cannot be attached to one of its parts.
+It does not use the monthly
+datasheet allowance, but the plan's page limit per file applies, and a PDF may be
+at most 50 MB. Ask the user before you add a document whose licence forbids
+sharing it, or one that carries a personal download watermark.
 
 ## Adding part numbers
 

@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from conftest import PART, PATH, SHEET, etag, jsonl, row
+from conftest import MD, PART, PATH, SHEET, etag, jsonl, row
 
 from datasheets_md import cli, sync
 from datasheets_md.repo import Repo, RepoError
@@ -273,7 +273,7 @@ def test_markdown_off_drops_the_datasheets(repo, server):
 def test_datasheet_is_one_folder_shared_by_the_family(repo, server):
     images = repo.working(f"{SHEET}/images")
     assert (images / "ff44.png").read_bytes() == b"PNG1"
-    assert "{{figure:ff44" in repo.read(repo.working(f"{SHEET}/datasheet.md"))
+    assert "{{figure:ff44" in repo.read(repo.working(MD))
     assert not repo.working(f"{PATH}/datasheet.md").exists() and not repo.working(f"{PATH}/images").exists()
     assert sync.status(repo)["clean"]
     sheet = server.datasheets[SHEET]
@@ -281,7 +281,7 @@ def test_datasheet_is_one_folder_shared_by_the_family(repo, server):
     sheet["images"] = {"aa11.png": b"PNG2"}
     assert sync.pull(repo, server)["changed_datasheets"] == 1
     assert sorted(p.name for p in images.iterdir()) == ["aa11.png"]
-    assert "aa11" in repo.read(repo.working(f"{SHEET}/datasheet.md"))
+    assert "aa11" in repo.read(repo.working(MD))
     assert sync.pull(repo, server)["changed_datasheets"] == 0
     server.datasheets.clear()
     sync.pull(repo, server)
@@ -289,7 +289,7 @@ def test_datasheet_is_one_folder_shared_by_the_family(repo, server):
 
 
 def test_edited_datasheet_is_pushed_and_takes_the_servers_text(repo, server):
-    rel = f"{SHEET}/datasheet.md"
+    rel = MD
     repo.write(repo.working(rel), repo.read(repo.working(rel)).replace("Pinout", "Pin layout"))
     assert sync.status(repo)["datasheets"] == [{"path": rel, "state": "modified"}]
     base = etag(server.datasheets[SHEET]["text"])
@@ -304,7 +304,7 @@ def test_edited_datasheet_is_pushed_and_takes_the_servers_text(repo, server):
 
 
 def test_rejected_datasheet_stays_modified(repo, server):
-    rel = f"{SHEET}/datasheet.md"
+    rel = MD
     repo.write(repo.working(rel), "## Page 9\n")
     server.reject = "only the text under a {{para:...}} line can change"
     assert sync.push(repo, server, "x")["rejected"][0]["errors"][0]["line"] == 3
@@ -312,7 +312,7 @@ def test_rejected_datasheet_stays_modified(repo, server):
 
 
 def test_datasheet_merges_by_block_on_pull(repo, server):
-    rel = f"{SHEET}/datasheet.md"
+    rel = MD
     two = "## Page 1\n{{para:p1 bbox=0,0,1,1}}\nOne\n\n{{para:p2 bbox=0,0,1,1}}\nTwo\n"
     server.datasheets[SHEET]["text"] = two
     sync.pull(repo, server)
@@ -331,17 +331,17 @@ def test_additional_documents_have_folders_of_their_own(repo, server):
     server.datasheets[note] = {"part": PART, "document": "doc-2", "images": {"aa.png": b"PNG2"},
                                "text": "## Page 1\n{{para:n1 bbox=0,0,1,1}}\nApp note\n"}
     assert sync.pull(repo, server)["changed_datasheets"] == 1
-    assert repo.read(repo.working(f"{note}/datasheet.md")).endswith("App note\n")
+    assert repo.read(repo.working(f"{note}/AN-1.md")).endswith("App note\n")
     assert repo.working(f"{note}/images/aa.png").read_bytes() == b"PNG2"
     assert repo.working(f"{note}/note.pdf").read_bytes() == b"%PDF-note-doc-2"
-    assert "{{figure:ff44" in repo.read(repo.working(f"{SHEET}/datasheet.md"))
+    assert "{{figure:ff44" in repo.read(repo.working(MD))
     assert sync.status(repo)["untracked"] == []
-    repo.write(repo.working(f"{note}/datasheet.md"), repo.read(repo.working(f"{note}/datasheet.md")).replace("App", "Application"))
-    assert [r["path"] for r in sync.push(repo, server, "x")["applied"]] == [f"{note}/datasheet.md"]
+    repo.write(repo.working(f"{note}/AN-1.md"), repo.read(repo.working(f"{note}/AN-1.md")).replace("App", "Application"))
+    assert [r["path"] for r in sync.push(repo, server, "x")["applied"]] == [f"{note}/AN-1.md"]
     assert server.datasheets[note]["text"].endswith("Application note\n")
     del server.datasheets[note]
     sync.pull(repo, server)
-    assert not repo.working(f"{note}/datasheet.md").exists() and not repo.working(f"{note}/note.pdf").exists()
+    assert not repo.working(f"{note}/AN-1.md").exists() and not repo.working(f"{note}/note.pdf").exists()
 
 
 def test_pull_drops_the_per_part_copies_of_an_older_clone(repo, server):
@@ -386,7 +386,7 @@ def test_incremental_pull_reads_only_changes_and_deletions(tmp_path, server):
     report = sync.pull(repo, server)
     assert report["changed_files"] == 1 and "pin-c" in repo.read(repo.working(f"{PATH}/pins.csv"))
     assert repo.state["cursor"] == "1.0"
-    server.delete(PART)
+    server.delete_part(PART)
     assert sync.pull(repo, server)["removed_parts"] == 1
     assert repo.parts() == {} and repo.state["cursor"] == "1.1"
 
@@ -446,19 +446,19 @@ def test_pdf_lives_in_the_family_folder_unless_turned_off(repo, server):
     assert "pdf = false" in (repo.root / "dsmd.toml").read_text()
     assert sync.pull(repo, server)["pdfs"] == 0
     assert not repo.working(f"{SHEET}/sn74hc00-rev2.pdf").exists()
-    assert repo.working(f"{SHEET}/datasheet.md").exists()
+    assert repo.working(f"{SHEET}/sn74hc00-rev2.md").exists() and not repo.working(MD).exists()
 
 
 def test_an_older_layout_moves_into_family_folders(tmp_path, server):
     old_part, old_sheet = "parts/TI/SN74HC00N", "datasheets/TI/sn74hc00"
-    server.parts[PART]["path"] = old_part
+    server.parts[PART]["path"], server.names_sheets = old_part, False
     server.datasheets = {old_sheet: server.datasheets.pop(SHEET)}
     repo = Repo.find(sync.clone(server, "7", str(tmp_path / "wc"))["root"])
     assert repo.working(f"{old_sheet}/datasheet.md").exists()
-    server.parts[PART]["path"] = PATH
+    server.parts[PART]["path"], server.names_sheets = PATH, True
     server.datasheets = {SHEET: server.datasheets.pop(old_sheet)}
     sync.pull(repo, server)
-    assert repo.working(f"{PATH}/pins.csv").exists() and repo.working(f"{SHEET}/datasheet.md").exists()
+    assert repo.working(f"{PATH}/pins.csv").exists() and repo.working(MD).exists()
     assert repo.working(f"{SHEET}/images/ff44.png").exists()
     assert not repo.working("parts/TI").exists() and not repo.working("datasheets").exists()
     assert sync.status(repo)["clean"]
@@ -615,3 +615,28 @@ def test_distributors_yaml_follows_the_server_and_never_rebuilds_the_library(rep
     server.distributors.clear()
     sync.pull(repo, server)
     assert not repo.working(path).exists() and not repo.state["distributors"]
+
+
+def test_a_clone_with_datasheet_md_files_takes_the_pdf_names_with_its_edits(server, tmp_path):
+    server.names_sheets = False
+    note = f"{SHEET}/documents/AN-1"
+    server.datasheets[note] = {"part": PART, "document": "doc-2", "images": {}, "text": "## Page 1\n{{para:n1}}\nNote\n"}
+    sync.clone(server, "7", tmp_path / "old")
+    repo = Repo.find(tmp_path / "old")
+    old = repo.working(f"{SHEET}/datasheet.md")
+    edited = old.read_text().replace("Pinout", "Pin layout")
+    old.write_text(edited)
+    server.names_sheets = True
+    sync.pull(repo, server)
+    assert not old.exists() and repo.read(repo.working(MD)) == edited
+    assert repo.working(f"{note}/AN-1.md").exists() and not repo.working(f"{note}/datasheet.md").exists()
+    assert sync.status(repo)["datasheets"] == [{"path": MD, "state": "modified"}]
+    server.reject = "bad block"
+    refused = sync.push(repo, server, "x")["rejected"][0]
+    assert refused["path"] == MD and refused["errors"][0]["file"] == MD
+    server.reject = None
+    assert sync.push(repo, server, "x")["applied"] == [{"path": MD, "errors": []}]
+    server.pdfs[SHEET]["name"] = "sn74hc00-rev-f.pdf"       # a new PDF, a new name
+    sync.pull(repo, server)
+    assert repo.read(repo.working(f"{SHEET}/sn74hc00-rev-f.md")) == edited and not repo.working(MD).exists()
+    assert sync.status(repo)["clean"]

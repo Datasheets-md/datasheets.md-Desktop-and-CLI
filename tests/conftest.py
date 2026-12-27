@@ -16,8 +16,9 @@ def no_update_check(monkeypatch):
 
 
 PART = "11111111-1111-1111-1111-111111111111"
-SHEET = "parts/SN74HC00x_TI"         # the family folder: datasheet.md, images/, the PDF, the part folders
+SHEET = "parts/SN74HC00x_TI"         # the family folder: the digitised datasheet, images/, the PDF, the part folders
 PATH = f"{SHEET}/SN74HC00N"
+MD = f"{SHEET}/sn74hc00.md"             # named after the PDF
 
 
 def etag(text):
@@ -39,7 +40,7 @@ class FakeServer:
         self.server = "https://api.test"
         self.workspace_id = None
         self.parts = {PART: {"path": PATH, "files": {
-            "part.yaml": "uuid: %s\ndatasheet: %s/datasheet.md\nweb_url: https://app.test/private/uuid/%s\n"
+            "part.yaml": "uuid: %s\ndatasheet: %s/sn74hc00.md\nweb_url: https://app.test/private/uuid/%s\n"
                          % (PART, SHEET, PART),
             "parameters.jsonl": jsonl(row("a1", "VOH", "1.9"), row("b2", "VOL", "0.1"),
                                       row("c3", "Icc", "20", section="power")),
@@ -56,6 +57,8 @@ class FakeServer:
         self.settings = {"settings/mappings/1-default.yaml": "name: default\n", "settings/symbol_style.yaml": "style: {}\n"}
         # {part folder: text}: the part's stored distributor listings (read-only, no revision)
         self.distributors = {}
+        # Attached PDFs still being digitised: {uuid: {name, status, error?}}; `stored` holds the bytes PUT.
+        self.pending, self.stored, self.attached, self.removed = {}, {}, [], []
         self.pushes = []
         self.feedback = []
         self.reject = None
@@ -67,11 +70,18 @@ class FakeServer:
         # Open updates from the public part: {uuid: {uuid, from_revision, to_revision, rows}}.
         self.updates, self.decisions = {}, []
 
+    # A server before the files were named after their PDF sends no `name`.
+    names_sheets = True
+
+    def sheet_name(self, folder, sheet):
+        name = folder.rsplit("/", 1)[-1] if sheet.get("document") else self.pdfs.get(folder, {"name": "x.pdf"})["name"][:-4]
+        return {"name": f"{name}.md"} if self.names_sheets else {}
+
     def touch(self, uuid):
         self.changes.append(uuid)
         self.revisions[uuid] = self.revisions.get(uuid, 1) + 1
 
-    def delete(self, uuid):
+    def delete_part(self, uuid):
         del self.parts[uuid]
         self.deletions.append(uuid)
 
@@ -90,12 +100,15 @@ class FakeServer:
                    "cad_epoch": self.cad_epoch,
                    "parts": [{"uuid": u, "path": p["path"], "revision": self.revisions.get(u, 1),
                               "files": {n: etag(t) for n, t in p["files"].items()}} for u, p in self.parts.items()],
-                   "datasheets": {f: {"etag": etag(d["text"]), "part": d["part"]}
+                   "datasheets": {f: {"etag": etag(d["text"]), **self.sheet_name(f, d), "part": d["part"]}
                                   for f, d in self.datasheets.items() if not d.get("document")},
                    # an additional document carries its own PDF
-                   "documents": {f: {"etag": etag(d["text"]), "part": d["part"], "document": d["document"],
-                                     "pdf": {"name": "note.pdf", "etag": etag(d["text"])}}
+                   "documents": {f: {"etag": etag(d["text"]), **self.sheet_name(f, d), "part": d["part"], "document": d["document"],
+                                     **({"attached": d["attached"]} if "attached" in d else {}),
+                                     "pdf": {"name": d.get("pdf", "note.pdf"), "etag": etag(d["text"])}}
                                  for f, d in self.datasheets.items() if d.get("document")},
+                   "documents_pending": {f"{SHEET}/documents/{d['name']}": {"document": u, **{
+                       k: v for k, v in d.items() if k != "name"}} for u, d in self.pending.items()},
                    "pdfs": {f: {"name": d["name"], "etag": etag(d["data"].decode()), "part": d["part"]}
                             for f, d in self.pdfs.items()},
                    "families": {f: {n: etag(t) for n, t in files.items()} for f, files in self.families.items()},
@@ -145,7 +158,39 @@ class FakeServer:
             return {"entries": [], "next_page": None}
         raise ApiError(f"unexpected GET {path}", 404)
 
+    def put_file(self, url, path, headers):
+        assert headers == {"Content-Type": "application/pdf"}
+        self.stored[url] = path.read_bytes()
+
+    def digitised(self, uuid):
+        """The upload's text is ready: it gets its folder."""
+        name = self.pending.pop(uuid)["name"]
+        self.datasheets[f"{SHEET}/documents/{name}"] = {
+            "part": PART, "document": uuid, "images": {"aa.png": b"PNG2"}, "pdf": f"{name.rsplit('/', 1)[-1]}.pdf",
+            # a public document is read as its public row
+            **({"document": f"public-{uuid}", "attached": uuid} if name.startswith("public/") else {}),
+            "text": "## Page 1\n{{para:n1 bbox=0,0,1,1}}\nOutline\n"}
+
+    def delete(self, path, **_):
+        uuid = path.rstrip("/").rsplit("/", 1)[-1]
+        folder = next((f for f, d in self.datasheets.items() if d.get("attached", d.get("document")) == uuid), None)
+        if uuid not in self.pending and (folder is None or self.datasheets[folder].get("public")):
+            raise ApiError("HTTP 404: Document not found.", 404)
+        self.pending.pop(uuid, None)
+        self.datasheets.pop(folder, None)
+        self.removed.append(uuid)
+
     def post(self, path, body=None, **_):
+        if path == "/workspace/components/presign/":
+            return {"files": [{"key": f"{'pub' if body['is_public'] else 'k'}/{f['filename']}", "url": f"https://s3/{f['filename']}",
+                               "headers": {"Content-Type": "application/pdf"}} for f in body["files"]]}
+        if path == f"/workspace/components/{PART}/documents/":
+            assert body["document_key"].startswith("pub/") is body["make_public"]
+            uuid = f"up-{len(self.attached) + 1}"
+            self.attached.append(body["document_key"])
+            self.pending[uuid] = {"name": ("public/" if body["make_public"] else "") + body["filename"].rsplit(".", 1)[0],
+                                  "status": "digitising"}
+            return {"uuid": uuid}
         if path == "/workspace/sync/files/":
             files = self._files()
             return {"files": {p: {"etag": etag(files[p]), "content": files[p]} for p in body["paths"] if p in files},
