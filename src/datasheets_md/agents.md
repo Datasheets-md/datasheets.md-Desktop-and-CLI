@@ -439,7 +439,8 @@ Adding a document changes nothing on the family's parts. When the user wants
 their data read again with it, push with `dsmd push --rerun -m "..."`: once the
 new documents are digitised, the server extracts the parameters, pins and CAD of
 the family's parts in this workspace again, from the datasheet and all its
-additional documents. Values edited or confirmed stay; unchecked ones may change.
+additional documents. Values edited or confirmed stay; every other one is replaced by the new
+reading, which may lack a row the old one had.
 It takes a further several minutes, and `dsmd pull` brings the result. Do not use
 it to correct a value or two: edit those rows and cite the document.
 
