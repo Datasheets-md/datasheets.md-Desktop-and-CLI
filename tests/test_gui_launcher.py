@@ -25,6 +25,9 @@ def test_open_log_gives_up_quietly(tmp_path, monkeypatch):
 
 def test_main_reports_an_import_failure(monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, "datasheets_md.gui.app", None)
+    if sys.platform == "win32":         # a real message box waits for a click
+        import ctypes
+        monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW", lambda *_: 0)
     assert gui.main() == 1
     assert "Error" in capsys.readouterr().err
 
