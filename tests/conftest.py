@@ -104,6 +104,7 @@ class FakeServer:
                                   for f, d in self.datasheets.items() if not d.get("document")},
                    # an additional document carries its own PDF
                    "documents": {f: {"etag": etag(d["text"]), **self.sheet_name(f, d), "part": d["part"], "document": d["document"],
+                                     **({"attached": d["attached"]} if "attached" in d else {}),
                                      "pdf": {"name": d.get("pdf", "note.pdf"), "etag": etag(d["text"])}}
                                  for f, d in self.datasheets.items() if d.get("document")},
                    "documents_pending": {f"{SHEET}/documents/{d['name']}": {"document": u, **{
@@ -165,12 +166,14 @@ class FakeServer:
         """The upload's text is ready: it gets its folder."""
         name = self.pending.pop(uuid)["name"]
         self.datasheets[f"{SHEET}/documents/{name}"] = {
-            "part": PART, "document": uuid, "images": {"aa.png": b"PNG2"}, "pdf": f"{name}.pdf",
+            "part": PART, "document": uuid, "images": {"aa.png": b"PNG2"}, "pdf": f"{name.rsplit('/', 1)[-1]}.pdf",
+            # a public document is read as its public row
+            **({"document": f"public-{uuid}", "attached": uuid} if name.startswith("public/") else {}),
             "text": "## Page 1\n{{para:n1 bbox=0,0,1,1}}\nOutline\n"}
 
     def delete(self, path, **_):
         uuid = path.rstrip("/").rsplit("/", 1)[-1]
-        folder = next((f for f, d in self.datasheets.items() if d.get("document") == uuid), None)
+        folder = next((f for f, d in self.datasheets.items() if d.get("attached", d.get("document")) == uuid), None)
         if uuid not in self.pending and (folder is None or self.datasheets[folder].get("public")):
             raise ApiError("HTTP 404: Document not found.", 404)
         self.pending.pop(uuid, None)
@@ -179,14 +182,14 @@ class FakeServer:
 
     def post(self, path, body=None, **_):
         if path == "/workspace/components/presign/":
-            assert body["is_public"] is False
-            return {"files": [{"key": f"k/{f['filename']}", "url": f"https://s3/{f['filename']}",
+            return {"files": [{"key": f"{'pub' if body['is_public'] else 'k'}/{f['filename']}", "url": f"https://s3/{f['filename']}",
                                "headers": {"Content-Type": "application/pdf"}} for f in body["files"]]}
         if path == f"/workspace/components/{PART}/documents/":
-            assert body["make_public"] is False
+            assert body["document_key"].startswith("pub/") is body["make_public"]
             uuid = f"up-{len(self.attached) + 1}"
             self.attached.append(body["document_key"])
-            self.pending[uuid] = {"name": body["filename"].rsplit(".", 1)[0], "status": "digitising"}
+            self.pending[uuid] = {"name": ("public/" if body["make_public"] else "") + body["filename"].rsplit(".", 1)[0],
+                                  "status": "digitising"}
             return {"uuid": uuid}
         if path == "/workspace/sync/files/":
             files = self._files()

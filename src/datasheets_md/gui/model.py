@@ -36,7 +36,7 @@ def changes(report):
             folder, _, name = s["path"].rpartition("/")
             add(folder.rsplit("/", 1)[-1] or kind, name, s["path"], s["state"])
     for d in report.get("documents", []):
-        add(d["path"].split("/")[1], d["path"].rsplit("/", 1)[-1], d["path"], d["state"])
+        add(d["path"].split("/")[1], d["path"].split("/documents/", 1)[-1], d["path"], d["state"])
     for path in report["generated_edited"]:
         add("library", path.split("/", 1)[-1], path, "generated")
     return rows

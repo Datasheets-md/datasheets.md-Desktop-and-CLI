@@ -42,6 +42,8 @@ under `CI` and with `--quiet`.
 To add a document to a family (a package outline, an app note, an errata), put the PDF in
 `parts/<family>/documents/` and `dsmd push`: the server digitises it, and a later `dsmd pull`
 brings `documents/<name>/` with its text and figures. Delete that folder and push to remove it.
+A PDF in `documents/public/` is added to the public library too, at once; moving a document's folder
+between the two makes it public or private.
 
 A clone of a large workspace can stop part way (network, Ctrl-C, a closed laptop)
 without losing what it downloaded: files reach the disk as they arrive, and running
@@ -95,6 +97,7 @@ parts/<family>_<MFR>/         one folder per family, named as the parts browser 
   images/                     the figures it links to (read-only)
   <PDF name>.pdf              the original PDF (read-only; `pdf = false` in dsmd.toml leaves it out)
   documents/<PDF name>/       an additional document: its <PDF name>.md, images/ and PDF
+  documents/public/<PDF name>/   one the public library has too
   <PN>/
     part.yaml                 identity, and `datasheet:` -> its digitised datasheet (read-only)
     parameters.jsonl          unified parameters, one row per line  -- editable

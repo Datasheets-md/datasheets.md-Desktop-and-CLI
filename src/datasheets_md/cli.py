@@ -181,7 +181,7 @@ def cmd_push(args, out):
     lines = []
     for r in result["applied"]:
         if r.get("document"):
-            lines.append(f"{r['document']:<9} {r['path']}" + (
+            lines.append(f"{r['document']:<9} {r['path']}" + (" (public)" if r.get("public") else "") + (
                 ": the server is digitising it; dsmd pull in a few minutes brings its text"
                 if r["document"] == "uploaded" else ""))
             continue

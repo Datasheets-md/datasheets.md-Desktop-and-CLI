@@ -436,10 +436,23 @@ drawing, a land pattern, an app note, an errata), add that PDF to the family:
 
 To remove a document, delete its whole `documents/<name>/` folder and push;
 first point the rows that cite it elsewhere. `dsmd restore` undoes the deletion
-before the push. A document that came from the public library cannot be removed.
+before the push.
 
-A document you add stays in this workspace and belongs to all of the family's
-parts. It is not proposed to the public library. It does not use the monthly
+The folder says who sees a document:
+
+- `documents/` -- this workspace only.
+- `documents/public/` -- the public library too, at once and without a review.
+  It works only when a part of the family is linked to a public part
+  (`public_uuid` in `part.yaml`). Removing one removes it from the public
+  library as well, unless another workspace still has it.
+
+Put, move or delete something in `documents/public/` only when the user asked for
+that. To change who sees a document, move its whole folder, PDF included, to the
+other place and push. That removes it and uploads the PDF again, so its text is
+digitised anew and corrections made to it are lost.
+
+A document belongs to the whole family: it cannot be attached to one of its parts.
+It does not use the monthly
 datasheet allowance, but the plan's page limit per file applies, and a PDF may be
 at most 50 MB. Ask the user before you add a document whose licence forbids
 sharing it, or one that carries a personal download watermark.

@@ -2,7 +2,7 @@
 import shutil
 
 import pytest
-from conftest import SHEET
+from conftest import PART, SHEET
 
 from datasheets_md import cli, sync
 from datasheets_md.gui import model
@@ -36,7 +36,7 @@ def test_a_dropped_pdf_is_pushed_and_comes_back_as_a_document(repo, server, rel)
     assert documents(repo) == {rel: "new"} and not sync.status(repo)["clean"]
     assert sync.diff(repo) == f"Binary files /dev/null and b/{rel} differ\n"
     result = sync.push(repo, server, "add")
-    assert result["applied"] == [{"path": rel, "errors": [], "document": "uploaded"}] and not result["rejected"]
+    assert result["applied"] == [{"path": rel, "errors": [], "document": "uploaded", "public": False}] and not result["rejected"]
     assert list(server.stored.values()) == [b"%PDF-1.7 outline"]
     assert documents(repo) == {rel: "digitising"} and sync.status(repo)["clean"]
     sync.push(repo, server, "again")
@@ -104,12 +104,70 @@ def test_removing_the_folder_removes_the_document(repo, server):
     assert not repo.working(OUTLINE).exists()
 
 
-def test_a_public_document_is_not_removed(repo, server):
+def test_an_older_server_keeps_its_public_document(repo, server):
     add(repo, server)
     server.datasheets[OUTLINE]["public"] = True
     shutil.rmtree(repo.working(OUTLINE))
-    assert "public library" in sync.push(repo, server, "drop")["rejected"][0]["errors"][0]["error"]
+    assert "public document" in sync.push(repo, server, "drop")["rejected"][0]["errors"][0]["error"]
     assert documents(repo) == {OUTLINE: "deleted"}
+
+
+PUBLIC = f"{DOCS}/public"
+
+
+@pytest.fixture
+def linked(repo, server):
+    """The family's part is linked to a public part."""
+    server.parts[PART]["files"]["part.yaml"] += "public_uuid: 99999999-9999-9999-9999-999999999999\n"
+    sync.pull(repo, server)
+
+
+@pytest.mark.parametrize("rel", [f"{PUBLIC}/outline.pdf", f"{PUBLIC}/outline/outline.pdf"])
+def test_a_pdf_in_public_goes_to_the_public_library(repo, server, linked, rel):
+    drop(repo, rel)
+    assert sync.push(repo, server, "add")["applied"][0]["public"] is True
+    assert server.attached == ["pub/outline.pdf"] and documents(repo) == {rel: "digitising"}
+    server.digitised("up-1")
+    assert sync.pull(repo, server)["warnings"] == []
+    assert repo.working(f"{PUBLIC}/outline/outline.md").exists() and sync.status(repo)["clean"]
+    held = sorted(p.relative_to(repo.working(PUBLIC)).as_posix() for p in repo.working(PUBLIC).rglob("*.pdf"))
+    assert held == ["outline/outline.pdf"]
+    shutil.rmtree(repo.working(f"{PUBLIC}/outline"))
+    assert not sync.push(repo, server, "drop")["rejected"] and server.removed == ["up-1"]
+
+
+def test_public_needs_a_public_part(repo, server):
+    drop(repo, f"{PUBLIC}/outline.pdf")
+    assert "cannot be public" in sync.push(repo, server, "add")["rejected"][0]["errors"][0]["error"]
+    assert server.stored == {} and documents(repo) == {f"{PUBLIC}/outline.pdf": "new"}
+
+
+def test_moving_the_folder_changes_who_sees_it(repo, server, linked):
+    add(repo, server)
+    repo.working(PUBLIC).mkdir()
+    shutil.move(repo.working(OUTLINE), repo.working(f"{PUBLIC}/outline"))
+    pdf = f"{PUBLIC}/outline/outline.pdf"
+    assert documents(repo) == {OUTLINE: "deleted", pdf: "new"}
+    result = sync.push(repo, server, "publish")
+    assert [(r["path"], r["document"]) for r in result["applied"]] == [(OUTLINE, "removed"), (pdf, "uploaded")]
+    assert server.removed == ["up-1"] and server.attached == ["k/outline.pdf", "pub/outline.pdf"]
+    server.digitised("up-2")
+    assert sync.pull(repo, server)["conflicts"] == [] and sync.status(repo)["clean"]
+    shutil.move(repo.working(f"{PUBLIC}/outline"), repo.working(OUTLINE))
+    assert not sync.push(repo, server, "unpublish")["rejected"]
+    assert server.removed == ["up-1", "up-2"] and server.attached[-1] == "k/outline.pdf"
+
+
+@pytest.mark.parametrize("pdf, reason", [(False, "no PDF"), (True, "cannot be public")])
+def test_a_move_that_cannot_finish_removes_nothing(repo, server, pdf, reason):
+    add(repo, server)
+    repo.working(PUBLIC).mkdir()
+    shutil.move(repo.working(OUTLINE), repo.working(f"{PUBLIC}/outline"))
+    if not pdf:
+        repo.working(f"{PUBLIC}/outline/outline.pdf").unlink()
+    result = sync.push(repo, server, "publish")
+    assert reason in result["rejected"][0]["errors"][0]["error"] and not result["applied"]
+    assert server.removed == [] and len(server.attached) == 1
 
 
 def test_a_missing_family_folder_removes_no_document(repo, server):
