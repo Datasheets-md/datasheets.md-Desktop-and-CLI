@@ -203,6 +203,7 @@ def test_a_parts_datasheet_is_its_link_in_altium_and_a_field_in_kicad(tmp_path):
     dblib = library.dblib_document(tables, str(path))
     for name in ("ComponentLink1Description", "ComponentLink1URL"):
         assert f"FieldName=Resistors.{name}|" in dblib and f"|ParameterName={name}|" in dblib
+    path = tmp_path / "kicad.sqlite"        # Windows: the first one is still open here
     library.write_sqlite(str(path), components, [], {})
     columns = [row[1] for row in sqlite3.connect(path).execute('PRAGMA table_info("Resistors")')]
     assert "Datasheet" in columns and "ComponentLink1URL" not in columns
