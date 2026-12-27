@@ -12,8 +12,6 @@ from .http import ApiError
 
 DOCUMENTS = "documents"
 PDF = ".pdf"
-# as sync.MARKDOWN
-MARKDOWN = "datasheet.md"
 
 
 def _uploads(repo):
@@ -124,8 +122,8 @@ def _remove(repo, client, part, path):
     if upload:
         del _uploads(repo)[path]
         return
-    repo.remove(f"{path}/{MARKDOWN}")
-    for kept in ("datasheets", "pdfs", "documents"):
+    repo.remove(repo.sheet(path))
+    for kept in ("datasheets", "sheet_names", "pdfs", "documents"):
         repo.state.get(kept, {}).pop(path, None)
 
 

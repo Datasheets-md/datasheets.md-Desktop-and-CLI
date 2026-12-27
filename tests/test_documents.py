@@ -44,9 +44,9 @@ def test_a_dropped_pdf_is_pushed_and_comes_back_as_a_document(repo, server, rel)
     assert len(server.attached) == 1 and repo.working(rel).exists()        # nothing to do until it has text
     server.digitised("up-1")
     sync.pull(repo, server)
-    assert repo.read(repo.working(f"{OUTLINE}/datasheet.md")).endswith("Outline\n")
+    assert repo.read(repo.working(f"{OUTLINE}/outline.md")).endswith("Outline\n")
     held = sorted(p.relative_to(repo.working(DOCS)).as_posix() for p in repo.working(DOCS).rglob("*") if p.is_file())
-    assert held == ["outline/datasheet.md", "outline/images/aa.png", "outline/outline.pdf"]
+    assert held == ["outline/images/aa.png", "outline/outline.md", "outline/outline.pdf"]
     assert documents(repo) == {} and sync.status(repo)["clean"]
 
 
@@ -65,7 +65,7 @@ def test_without_pdfs_kept_the_dropped_file_goes_once_digitised(repo, server):
     repo.set_config(pdf=False)
     add(repo, server)
     assert not list(repo.working(DOCS).rglob("*.pdf")) and documents(repo) == {}
-    assert repo.working(f"{OUTLINE}/datasheet.md").exists()
+    assert repo.working(f"{OUTLINE}/outline.md").exists()
 
 
 def test_a_failed_document_says_why_and_can_be_removed(repo, server):

@@ -19,11 +19,13 @@ except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
 DOT = ".dsmd"
+# A digitised document's file on a server that does not name it (`Repo.sheet`)
+MARKDOWN = "datasheet.md"
 STATE = "state.json"
 CONFIG = "dsmd.toml"
 DEFAULT_CONFIG = """# dsmd working-copy settings
 [pull]
-# Pull each family's digitised datasheet as parts/<family>_<manufacturer>/datasheet.md
+# Pull each family's digitised datasheet as parts/<family>_<manufacturer>/<PDF name>.md
 # (read-only; each part's part.yaml points at its one).
 markdown = true
 # Keep each family's original PDF in its folder (parts/<family>_<manufacturer>/<name>.pdf).
@@ -199,6 +201,10 @@ class Repo:
                 shutil.move(str(top / old), str(top / new))
                 _prune(top / old, top)
         return True
+
+    def sheet(self, folder):
+        """The path of the digitised text in a datasheet folder: `<PDF name>.md`, as the server named it."""
+        return f"{folder}/{self.state.get('sheet_names', {}).get(folder, MARKDOWN)}"
 
     # ----- parts -----------------------------------------------------------------
 

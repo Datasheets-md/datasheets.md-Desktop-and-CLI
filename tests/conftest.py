@@ -16,8 +16,9 @@ def no_update_check(monkeypatch):
 
 
 PART = "11111111-1111-1111-1111-111111111111"
-SHEET = "parts/SN74HC00x_TI"         # the family folder: datasheet.md, images/, the PDF, the part folders
+SHEET = "parts/SN74HC00x_TI"         # the family folder: the digitised datasheet, images/, the PDF, the part folders
 PATH = f"{SHEET}/SN74HC00N"
+MD = f"{SHEET}/sn74hc00.md"             # named after the PDF
 
 
 def etag(text):
@@ -39,7 +40,7 @@ class FakeServer:
         self.server = "https://api.test"
         self.workspace_id = None
         self.parts = {PART: {"path": PATH, "files": {
-            "part.yaml": "uuid: %s\ndatasheet: %s/datasheet.md\nweb_url: https://app.test/private/uuid/%s\n"
+            "part.yaml": "uuid: %s\ndatasheet: %s/sn74hc00.md\nweb_url: https://app.test/private/uuid/%s\n"
                          % (PART, SHEET, PART),
             "parameters.jsonl": jsonl(row("a1", "VOH", "1.9"), row("b2", "VOL", "0.1"),
                                       row("c3", "Icc", "20", section="power")),
@@ -69,6 +70,13 @@ class FakeServer:
         # Open updates from the public part: {uuid: {uuid, from_revision, to_revision, rows}}.
         self.updates, self.decisions = {}, []
 
+    # A server before the files were named after their PDF sends no `name`.
+    names_sheets = True
+
+    def sheet_name(self, folder, sheet):
+        name = folder.rsplit("/", 1)[-1] if sheet.get("document") else self.pdfs.get(folder, {"name": "x.pdf"})["name"][:-4]
+        return {"name": f"{name}.md"} if self.names_sheets else {}
+
     def touch(self, uuid):
         self.changes.append(uuid)
         self.revisions[uuid] = self.revisions.get(uuid, 1) + 1
@@ -92,10 +100,10 @@ class FakeServer:
                    "cad_epoch": self.cad_epoch,
                    "parts": [{"uuid": u, "path": p["path"], "revision": self.revisions.get(u, 1),
                               "files": {n: etag(t) for n, t in p["files"].items()}} for u, p in self.parts.items()],
-                   "datasheets": {f: {"etag": etag(d["text"]), "part": d["part"]}
+                   "datasheets": {f: {"etag": etag(d["text"]), **self.sheet_name(f, d), "part": d["part"]}
                                   for f, d in self.datasheets.items() if not d.get("document")},
                    # an additional document carries its own PDF
-                   "documents": {f: {"etag": etag(d["text"]), "part": d["part"], "document": d["document"],
+                   "documents": {f: {"etag": etag(d["text"]), **self.sheet_name(f, d), "part": d["part"], "document": d["document"],
                                      "pdf": {"name": d.get("pdf", "note.pdf"), "etag": etag(d["text"])}}
                                  for f, d in self.datasheets.items() if d.get("document")},
                    "documents_pending": {f"{SHEET}/documents/{d['name']}": {"document": u, **{

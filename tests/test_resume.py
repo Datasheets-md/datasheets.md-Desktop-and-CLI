@@ -5,7 +5,7 @@ from datasheets_md import cli, library, sync
 from datasheets_md.http import ApiError, Client
 from datasheets_md.repo import Repo, RepoError
 
-from conftest import PART, PATH, SHEET
+from conftest import MD, PART, PATH, SHEET
 
 
 class Down:
@@ -81,7 +81,7 @@ def test_datasheets_written_before_a_failure_are_kept(server, down, tmp_path):
     down.path = None
     sync.clone(server, "7", repo_dir)
     repo = Repo.find(repo_dir)
-    assert repo.read(repo.working(f"{SHEET}/datasheet.md")) == server.datasheets[SHEET]["text"]
+    assert repo.read(repo.working(MD)) == server.datasheets[SHEET]["text"]
 
 
 def test_continuing_follows_what_moved_or_left_on_the_server(server, down, monkeypatch, tmp_path):
@@ -130,7 +130,7 @@ def test_a_failed_library_leaves_a_finished_clone_and_the_next_pull_builds_it(se
     assert "dsmd pull --library" in done["library_error"]
     repo = Repo.find(tmp_path / "wc")
     assert "incomplete" not in repo.state
-    assert repo.read(repo.working(f"{SHEET}/datasheet.md")) is not None
+    assert repo.read(repo.working(MD)) is not None
     report = sync.status(repo)
     assert report["library_missing"] and report["nothing_to_push"] and not report["clean"]
 

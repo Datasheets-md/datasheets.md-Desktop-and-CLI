@@ -439,7 +439,7 @@ class SignInPage(GlowPage):
             box("h", self.sign_in, create, None, spacing=12), note, 16, rule, None, spacing=14, parent=left)
         cards = []
         for name, head, text in (("file-document-outline", "Datasheets as text",
-                                  "A digitised datasheet.md beside every original PDF."),
+                                  "A digitised Markdown copy beside every original PDF."),
                                  ("chip", "A CAD library that stays current",
                                   "Symbols, footprints and 3D models for KiCad, Altium or Cadence."),
                                  ("swap-vertical", "Pull and push, like git",
@@ -904,7 +904,7 @@ class Options(QDialog):
         cfg = win.repo.config() if win.repo else {}
         pull_rows = [eyebrow("What to pull")]
         for key, title, text in (("markdown", "Markdown datasheets",
-                                  "The digitised datasheet of every part, as datasheet.md."),
+                                  "The digitised datasheet of every part, as <PDF name>.md."),
                                  ("pdf", "PDF datasheets", "The original manufacturer PDFs. The largest part of a pull."),
                                  ("sqlite", "SQLite database",
                                   "Parameters for every part, for your CAD tool's database library.")):

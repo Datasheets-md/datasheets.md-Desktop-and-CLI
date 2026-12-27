@@ -91,11 +91,12 @@ dsmd.toml                     what to pull, which library outputs to build
 settings/mappings/*.yaml      every workspace mapping (categories, parameter names, CAD fields, active_for) -- edit, add or delete a file, admin
 settings/symbol_style.yaml    symbol generation settings and reference designators     -- editable, admin
 parts/<family>_<MFR>/         one folder per family, named as the parts browser names it
-  datasheet.md                digitised datasheet with its element ids (read-only)
-  images/                     the figures datasheet.md links to (read-only)
+  <PDF name>.md               digitised datasheet with its element ids -- text editable
+  images/                     the figures it links to (read-only)
   <PDF name>.pdf              the original PDF (read-only; `pdf = false` in dsmd.toml leaves it out)
+  documents/<PDF name>/       an additional document: its <PDF name>.md, images/ and PDF
   <PN>/
-    part.yaml                 identity, and `datasheet:` -> its datasheet.md (read-only)
+    part.yaml                 identity, and `datasheet:` -> its digitised datasheet (read-only)
     parameters.jsonl          unified parameters, one row per line  -- editable
     pins.csv                  physical pins, one per line           -- editable
     cad.yaml                  CAD configuration                     -- editable
