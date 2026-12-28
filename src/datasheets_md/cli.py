@@ -189,6 +189,7 @@ def cmd_push(args, out):
                 if r["document"] == "uploaded" else ""))
             continue
         lines.append(f"applied   {r['path']}")
+        lines += [f"note      {r['path']}: {text}" for text in r.get("notes") or []]
         note = r.get("upstream")
         if note and note["touched"]:
             lines.append(f"WARNING   {r['path']}: this push changed rows its public part also changed and that wait "

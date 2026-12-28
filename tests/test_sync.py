@@ -491,6 +491,21 @@ def test_status_and_pull_show_rows_to_decide(repo, server, capsys, online):
     assert "2 rows to decide" in capsys.readouterr().out
 
 
+def test_push_shows_what_the_server_says_about_an_applied_part(repo, server, capsys, online, monkeypatch):
+    post = server.post
+
+    def noted(path, body, *args, **kwargs):
+        out = post(path, body, *args, **kwargs)
+        for part in out.get("parts") or []:
+            part["notes"] = ["The footprint is not proposed to the public part: it is your own."]
+        return out
+    monkeypatch.setattr(server, "post", noted)
+    rel = f"{PATH}/parameters.jsonl"
+    repo.write(repo.working(rel), repo.read(repo.working(rel)).replace('"20"', '"25"'))
+    assert cli.main(["-C", str(repo.root), "push", "-m", "Icc"]) == 0
+    assert f"note      {PATH}: The footprint is not proposed" in capsys.readouterr().out
+
+
 def test_push_warns_and_names_the_offered_rows_it_changed(repo, server, capsys, online):
     _offer(server)
     rel = f"{PATH}/parameters.jsonl"
