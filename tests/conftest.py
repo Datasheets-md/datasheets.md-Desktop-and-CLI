@@ -263,7 +263,7 @@ class FakeServer:
             out = []
             for item in body.get("parts", []):
                 part = self.parts[item["uuid"]]
-                if any(etag(part["files"][n]) != f["base_etag"] for n, f in item["files"].items()):
+                if any((etag(part["files"][n]) if n in part["files"] else "") != f["base_etag"] for n, f in item["files"].items()):
                     out.append({"uuid": item["uuid"], "status": "stale", "errors": [], "files": {}})
                     continue
                 if self.reject:

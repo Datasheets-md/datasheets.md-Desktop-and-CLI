@@ -26,7 +26,8 @@ BATCH_FILES = 100
 BATCH_PARTS = 20
 SETTINGS_DIR = "settings/"     # every file under it is editable; the server lists them
 MAPPINGS_DIR = "settings/mappings"
-EDITABLE = ("parameters.jsonl", "pins.csv", "cad.yaml")
+PINS, CAD = "pins.csv", "cad.yaml"
+EDITABLE = ("parameters.jsonl", PINS, CAD)
 # A digitised document is one file, named after its PDF (Repo.sheet), per family folder and per additional
 # document (<family>/documents/<pdf name>/); MARKDOWN stands for its kind.
 IMAGES = "images"               # the figures it links to, next to it
@@ -762,6 +763,11 @@ def _new_mappings(repo):
     return [rel for rel in found if rel not in tracked]
 
 
+def _new_cad(repo, entry):
+    """The CAD files the user wrote for a part that has no CAD data yet: a push of its pins.csv starts it."""
+    return [name for name in (PINS, CAD) if name not in entry["files"] and repo.working(f"{entry['path']}/{name}").is_file()]
+
+
 def status(repo):
     parts, tracked = [], set()
     for uuid, entry in sorted(repo.parts().items(), key=lambda kv: kv[1]["path"]):
@@ -774,6 +780,9 @@ def status(repo):
                 files.append({"name": name, "path": rel, "state": state})
             if repo.working(rel + ".local").exists():
                 files.append({"name": name + ".local", "path": rel + ".local", "state": "saved-local-copy"})
+        for name in _new_cad(repo, entry):
+            rel = f"{entry['path']}/{name}"
+            files.append({"name": name, "path": rel, "state": "conflicted" if has_conflict(repo.read(repo.working(rel))) else "new"})
         if files:
             parts.append({"uuid": uuid, "path": entry["path"], "files": files})
     settings = []
@@ -823,6 +832,7 @@ def status(repo):
 def _selected(repo, target):
     """Tracked file paths matching a part identifier or a path prefix (all when target is None)."""
     paths = [f"{e['path']}/{n}" for e in repo.parts().values() for n in e["files"]]
+    paths += [f"{e['path']}/{n}" for e in repo.parts().values() for n in _new_cad(repo, e)]
     paths += list(repo.state.get("settings", {})) + _new_mappings(repo)
     paths += [repo.sheet(folder) for folder in repo.state.get("datasheets", {})]
     paths += [f"{folder}/{name}" for folder, names in _family_files(repo).items() for name in names]
@@ -893,8 +903,8 @@ def push(repo, client, message, say=_quiet, rerun=False):
         entry = repo.parts()[part["uuid"]]
         files = {}
         for f in part["files"]:
-            if f["state"] == "modified":
-                files[f["name"]] = {"base_etag": entry["files"][f["name"]],
+            if f["state"] in ("modified", "new"):
+                files[f["name"]] = {"base_etag": entry["files"].get(f["name"], ""),   # "": the part has none yet
                                     "content": repo.read(repo.working(f["path"]))}
         if files:
             items.append({"uuid": part["uuid"], "files": files})
