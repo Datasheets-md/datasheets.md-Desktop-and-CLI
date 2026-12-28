@@ -6,6 +6,7 @@ for progress lines, and returns plain data the CLI prints (or serialises with
 """
 import difflib
 import io
+import itertools
 import json
 import os
 import shutil
@@ -24,6 +25,7 @@ from .repo import MARKDOWN, Repo, RepoError
 SYNC = "/workspace/sync"
 BATCH_FILES = 100
 BATCH_PARTS = 20
+PARALLEL = 4            # batches of files, or PDFs, asked for at a time
 SETTINGS_DIR = "settings/"     # every file under it is editable; the server lists them
 MAPPINGS_DIR = "settings/mappings"
 PINS, CAD = "pins.csv", "cad.yaml"
@@ -63,12 +65,27 @@ def _say_pending(manifest, say):
         say(f"The server is still recording {manifest['pending']} changed part(s); pull again in a minute to get them.")
 
 
+def _ahead(call, items):
+    """`call(item)` for each of `items`, in order, PARALLEL at a time and no further ahead of the
+    caller than that. Stopping early drops the ones still queued."""
+    pool, waiting, items = ThreadPoolExecutor(PARALLEL), [], iter(items)
+    try:
+        while True:
+            waiting += [pool.submit(call, item) for item in itertools.islice(items, PARALLEL - len(waiting))]
+            if not waiting:
+                return
+            yield waiting.pop(0).result()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 def _download(client, paths, say=_quiet):
     """Yield {path: {etag, content}} for BATCH_FILES paths at a time, so a caller can
-    put each batch on disk before asking for the next."""
-    for start in range(0, len(paths), BATCH_FILES):
-        chunk = paths[start:start + BATCH_FILES]
-        yield client.post(f"{SYNC}/files/", {"paths": chunk})["files"]
+    put each batch on disk as it arrives."""
+    starts = range(0, len(paths), BATCH_FILES)
+    batches = _ahead(lambda start: client.post(f"{SYNC}/files/", {"paths": paths[start:start + BATCH_FILES]})["files"], starts)
+    for start, files in zip(starts, batches):
+        yield files
         say(f"  downloaded {min(start + BATCH_FILES, len(paths))}/{len(paths)} files")
 
 
@@ -199,14 +216,18 @@ def _sync_pdfs(repo, client, manifest, say=_quiet):
     for folder in [f for f, kept in have.items() if listed.get(f, {}).get("name") != kept["name"]]:
         repo.working(f"{folder}/{have.pop(folder)['name']}").unlink(missing_ok=True)
     todo = {f: pdf for f, pdf in listed.items() if have.get(f, {}).get("etag") != pdf["etag"]}
-    for done, (folder, pdf) in enumerate(todo.items(), 1):
+
+    def one(pdf):
         try:
-            resp = client.get(f"/workspace/components/{pdf['part']}/download-pdf/", raw=True,
+            return client.get(f"/workspace/components/{pdf['part']}/download-pdf/", raw=True,
                               params={"document_uuid": pdf["document"]} if pdf.get("document") else None)
         except ApiError as exc:
             if exc.status == 404:
-                continue
+                return None
             raise
+    for done, ((folder, pdf), resp) in enumerate(zip(todo.items(), _ahead(one, todo.values())), 1):
+        if resp is None:
+            continue
         target = repo.working(f"{folder}/{pdf['name']}")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(resp.content)

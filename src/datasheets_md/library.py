@@ -15,6 +15,7 @@ share (a 3D model) once. The Cadence
 library (`cadence.py`) is built the same way, in library/cadence/.
 """
 import hashlib
+import io
 import json
 import os
 import platform
@@ -22,6 +23,7 @@ import re
 import shutil
 import sqlite3
 import unicodedata
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 import yaml
@@ -51,6 +53,8 @@ CAD_FORMATS = tuple(OUTPUTS)
 _LABELS = {"altium": "Altium ", "concept_hdl": "Cadence "}
 NO_CADENCE = "this server does not export Cadence libraries; set cad in dsmd.toml to another format"
 DOWNLOADS = 8
+ARCHIVE_PARTS = 50      # parts per archive when many files are missing
+ARCHIVE_FROM = 16       # missing files from which the archive is asked for
 KEY_COLUMN = "IPN"
 CAD_PAGE = 100
 STANDARD_COLUMNS = ["IPN", "Value", "Description", "Symbols", "Footprints", "Manufacturer", "MPN", "Package",
@@ -453,22 +457,52 @@ def _lib_tables():
 
 # ----- build ---------------------------------------------------------------------------------
 
-def _cached_files(client, parts, suffixes, cache_dir):
+def _archived(client, ecad, items):
+    """{target: bytes} of the missing `items`, from the export's archives of their parts: a file
+    each would be a request each. What an archive does not bring is left to be downloaded."""
+    targets, out = {}, {}
+    for target, _, digest, entry, uuid in items:
+        targets[f"{uuid}/{entry['name']}"] = target, digest
+    uuids = sorted({item[4] for item in items})
+
+    def fetch(some):
+        try:
+            data = client.get("/workspace/cad-library/files/", raw=True, retry_timeouts=False,
+                              params={"ecad": ecad, "parts": ",".join(some), "archive": "zip"}).content
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                return {name: archive.read(name) for name in archive.namelist() if name in targets}
+        except (ApiError, zipfile.BadZipFile):
+            return {}
+    with ThreadPoolExecutor(2) as pool:
+        for got in pool.map(fetch, [uuids[n:n + ARCHIVE_PARTS] for n in range(0, len(uuids), ARCHIVE_PARTS)]):
+            for name, data in got.items():
+                target, digest = targets[name]
+                if hashlib.sha256(data).hexdigest() == digest:
+                    out[target] = data
+    return out
+
+
+def _cached_files(client, parts, suffixes, cache_dir, ecad=None):
     """[{name: bytes}] per part: its `files` ending in `suffixes`, from the cache or the server.
     A file is kept, and downloaded, once by its sha256 (the manifest's `outputs`), or by the
     part's realization from a server that names none. The cache keeps only what this build used.
-    Returns (files, how many were downloaded, how many were in the cache)."""
+    With `ecad`, many missing files come in archives of their parts. Returns (files, how many
+    were downloaded, how many were in the cache)."""
     def path(digest, name):
         return os.path.join(cache_dir, digest or "nohash", name)
 
+    def on_disk(item):
+        target, realization, digest, entry, _ = item
+        return [p for p in (target, path(realization, entry["name"])) if os.path.exists(p)] if digest else []
+
     def load(item):
-        target, realization, digest, entry = item
-        kept = [p for p in (target, path(realization, entry["name"])) if os.path.exists(p)] if digest else []
+        target, _, _, entry, _ = item
+        kept = on_disk(item)
         if kept:                    # the second: where dsmd up to 3.0.7 kept it
             with open(kept[0], "rb") as fh:
                 data = fh.read()
         else:
-            data = client.get(f"{client.server}{entry['url']}", raw=True).content
+            data = archived.get(target) or client.get(f"{client.server}{entry['url']}", raw=True).content
         if target not in kept:
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with open(f"{target}.part", "wb") as fh:
@@ -481,10 +515,12 @@ def _cached_files(client, parts, suffixes, cache_dir):
         manifest = part.get("manifest") or {}
         realization = manifest.get("realization_hash") or ""
         sha = {output["name"]: output.get("sha256") for output in manifest.get("outputs") or []}
-        wanted.append([(path(digest, entry["name"]), realization, digest, entry)
+        wanted.append([(path(digest, entry["name"]), realization, digest, entry, part["uuid"])
                        for entry in part.get("files") or [] if entry["name"].lower().endswith(suffixes)
                        for digest in [sha.get(entry["name"]) or realization]])
     files = {item[0]: item for items in wanted for item in items}
+    missing = [item for item in files.values() if not on_disk(item)] if ecad else []
+    archived = _archived(client, ecad, missing) if len(missing) >= ARCHIVE_FROM else {}
     with ThreadPoolExecutor(DOWNLOADS) as pool:
         loaded = dict(zip(files, pool.map(load, files.values())))
     keep = {os.path.dirname(p) for p in loaded}
@@ -497,7 +533,7 @@ def _cached_files(client, parts, suffixes, cache_dir):
 
 def _altium_files(client, parts, cache_dir, say):
     """[(schlib bytes or None, pcblib bytes or None)] per part."""
-    files, fresh, kept = _cached_files(client, parts, (".schlib", ".pcblib"), cache_dir)
+    files, fresh, kept = _cached_files(client, parts, (".schlib", ".pcblib"), cache_dir, ecad="altium")
     if parts and not any(files):
         raise ApiError("the server sent no Altium files; it may not support Altium export yet")
     say(f"  library/ Altium files: {fresh} downloaded, {kept} unchanged")

@@ -1,7 +1,9 @@
 """Redmine #1353: a file many parts share is downloaded once, and a sparse copy's library
 reads its own parts only."""
 import hashlib
+import io
 import sqlite3
+import zipfile
 
 from conftest import PART
 
@@ -120,3 +122,51 @@ def test_a_server_without_revisions_has_a_sparse_copy_read_all_its_parts(tmp_pat
     repo = sync.Repo.find(sync.clone(server, "7", tmp_path / "wc", parts=[PART])["root"])
     sync.pull(repo, server, rebuild_library=True)
     assert built[-1]["changed"] is None and built[-1]["only"] == [PART]
+
+
+def test_many_missing_files_come_in_archives(tmp_path):
+    class Archives:
+        server = "https://api.test"
+
+        def __init__(self):
+            self.archives, self.single = [], []
+
+        def get(self, path, params=None, raw=False, **_):
+            if (params or {}).get("archive"):
+                uuids = params["parts"].split(",")
+                self.archives.append(len(uuids))
+                buffer = io.BytesIO()
+                with zipfile.ZipFile(buffer, "w") as archive:
+                    for uuid in uuids:
+                        archive.writestr(f"{uuid}/{uuid}.SchLib", b"stale" if uuid == "u007" else uuid.encode())
+                return type("R", (), {"content": buffer.getvalue()})()
+            self.single.append(path)
+            return type("R", (), {"content": path.rsplit("/", 1)[1].split(".")[0].encode()})()
+
+    def part(n):
+        uuid = f"u{n:03}"
+        return {"uuid": uuid, "manifest": {"realization_hash": f"h{n}", "outputs": [
+            {"name": f"{uuid}.SchLib", "sha256": hashlib.sha256(uuid.encode()).hexdigest()}]},
+            "files": [{"name": f"{uuid}.SchLib", "url": f"/f/{uuid}.SchLib"}]}
+    parts, server = [part(n) for n in range(120)], Archives()
+
+    def files(some):
+        return library._cached_files(server, some, (".schlib",), str(tmp_path / "altium"), ecad="altium")
+    got, fresh, kept = files(parts)
+    assert [named[f"{p['uuid']}.SchLib"] for named, p in zip(got, parts)] == [p["uuid"].encode() for p in parts]
+    assert sorted(server.archives) == [20, 50, 50] and (fresh, kept) == (120, 0)
+    assert server.single == ["https://api.test/f/u007.SchLib"]          # its sha256 did not match
+    assert files(parts)[1:] == (0, 120) and len(server.archives) == 3
+    assert files([*parts, part(200)])[1:] == (1, 120)                    # a few are downloaded one by one
+    assert len(server.archives) == 3 and server.single[-1].endswith("u200.SchLib")
+
+
+def test_downloads_run_ahead_in_order_but_only_a_few():
+    asked = []
+
+    def call(n):
+        asked.append(n)
+        return n * 10
+    got = sync._ahead(call, range(20))
+    assert next(got) == 0 and len(asked) <= sync.PARALLEL
+    assert list(got) == [n * 10 for n in range(1, 20)] and sorted(asked) == list(range(20))
