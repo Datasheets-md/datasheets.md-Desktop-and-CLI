@@ -544,8 +544,9 @@ def pull(repo, client, *, rebuild_library=False, say=_quiet):
     repo.state["renderer"] = manifest["renderer"]
     repo.state["cursor"] = manifest.get("cursor")
     repo.state["cad_epoch"] = manifest.get("cad_epoch")
-    # a delta lists only what moved; a full manifest (sparse copy, older server) re-reads every part's CAD
-    _mark_library(repo, revised if manifest["delta"] else None, gone)
+    # a server without revisions cannot say what moved: every part's CAD is read again
+    told = manifest["delta"] or all(p.get("revision") is not None for p in manifest["parts"])
+    _mark_library(repo, revised if told else None, gone)
     repo.save()
     shutil.rmtree(repo.dot / "incoming", ignore_errors=True)
     changed = summary["changed_files"] or summary["new_parts"] or summary["removed_parts"] or dropped
@@ -656,7 +657,7 @@ def _mark_library(repo, changed, gone=()):
 def build_library(repo, client, say=_quiet):
     """`library_pending` stays set until a build finishes, so the next pull tries again. Only
     the parts `_mark_library` noted are re-read, unless the server's cad_epoch moved since the
-    last build or none finished (Redmine #1240)."""
+    last build or none finished (Redmine #1240). A sparse copy's library holds its own parts only."""
     cfg, formats = repo.config(), library_formats(repo)
     tool = repo.state.get("workspace_cad_tool")
     if cfg["cad"] == "workspace" and tool and tool not in library.CAD_FORMATS:
@@ -675,7 +676,8 @@ def build_library(repo, client, say=_quiet):
         result = library.build(client, str(repo.working(LIBRARY_DIR)), components=components,
                                formats=formats, sqlite=cfg["sqlite"],
                                cache_dir=str(repo.dot / "cache"), say=say,
-                               delta={"epoch": repo.state.get("cad_epoch"), **dirty})
+                               delta={"epoch": repo.state.get("cad_epoch"), **dirty,
+                                      **({"only": sorted(repo.parts())} if repo.state.get("sparse") else {})})
     except LibraryInUse as exc:
         built["library"] = exc.files
         repo.state["library_waiting"] = {"file": exc.name, "dirty": repo.state.get("library_dirty"), "built": built}

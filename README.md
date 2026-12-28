@@ -54,6 +54,9 @@ says so and `fetch`, `pull` and `push` refuse. If only the library step fails, t
 parts and datasheets are in place, `dsmd` exits with code 2, and `dsmd pull --library`
 (or the next `dsmd pull`) builds `library/`.
 
+`dsmd clone --parts <uuid>,<uuid>` makes a copy of those parts only. Its `library/` holds the same
+parts, so it does not wait for the rest of the workspace.
+
 ## Use
 
 ```bash
