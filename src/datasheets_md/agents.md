@@ -9,7 +9,7 @@ shell; add `--json` to any command for machine-readable output.
 2. Find what to change with grep, e.g. `grep -rn '"VOH"' parts/`.
 3. Edit only these files:
    - `parts/<family>/<PN>/parameters.jsonl` -- one parameter row per line.
-   - `parts/<family>/<PN>/pins.csv` -- one physical pin per line; `source` is the
+   - `parts/<family>/<PN>/pins.csv` -- one physical pin per line (write it yourself for a part that has none); `source` is the
      element id in the digitised datasheet the pin was read from.
    - `parts/<family>/<PN>/cad.yaml` -- the part's CAD configuration.
    - `parts/<family>/<PDF name>.md` and `parts/<family>/documents/<name>/<name>.md`
@@ -81,6 +81,44 @@ shell; add `--json` to any command for machine-readable output.
 - Conflict markers (`<<<<<<< local` / `=======` / `>>>>>>> server`) after a
   pull surround one row (in a digitised document one block, in a YAML file the whole
   file): keep the right side, delete the markers, push.
+
+## Changing the pins, the symbol and the footprint
+
+Everything below is an edit of the part's files, then `dsmd diff` and `dsmd push`.
+A push stores every edit you made or is `rejected` naming the one it could not
+store; nothing of that part is written then.
+
+| to change | edit |
+|---|---|
+| a pin's number, name, type, or whether it is drawn | its line in `pins.csv` |
+| add or remove a pin | a line of `pins.csv` (a new one has an empty `id`) |
+| which pad a pin is soldered to | `cad.yaml` `footprint.pad_map` (`pin number: pad`) |
+| which terminal of a library symbol a pin is | `cad.yaml` `symbol.pin_map` (`pin id: terminal`) |
+| where the pins are on a generated symbol | `cad.yaml` `symbol.placement` (pin ids per side, top to bottom or left to right; `'*'` is an empty place); `placement: null` lays it out again |
+| a pin's label and shape on the symbol | `cad.yaml` `symbol.pin_overrides` (`pin id: {label, style, hidden}`) |
+| several symbol units | `cad.yaml` `symbol.units` (`'1': [pin ids]`), generated symbols only |
+| the pads of a generated footprint | the `package:` lines (see "Package dimensions"), or `cad.yaml` `footprint.generated.housing` / `settings` for this footprint alone: the next change of the package draws it from the package again |
+| another library symbol or footprint | `cad.yaml` `symbol.base` / `footprint.base` (`{id, version}`) with its `pin_map` / `pad_map` |
+
+- **Pins the wrong way round** (plus and minus, anode and cathode): swap the two
+  numbers in `pins.csv`, or swap the two names. Either way the symbol keeps each
+  name on its own terminal and each number keeps its pad. Do not change `pad_map` or
+  `pin_map` as well.
+- A number no pin had before (`EP` to `33`) is the same contact written
+  differently: it keeps its pad.
+- A library symbol has a fixed set of terminals: a pin cannot be added to it. Set
+  `symbol_source: generated` in a push of its own first.
+- `symbol.cad_name`, `symbol.unit_placement` and the `fallback_` keys are worked out by
+  the server and refused.
+- The drawing inside a library symbol or footprint is not in these files; pick
+  another one, or use the generated one.
+
+**A part without CAD data** (`cad_revision: null`, no `pins.csv`): write its
+`pins.csv` with the header
+`id,number,name,etype,on_symbol,description,source` and one line per pin, `id`
+empty. The push starts its CAD with a generated symbol and brings `cad.yaml`.
+Then add its package (the `package:pattern` line and its dimensions) and set
+`footprint_source: package` for a footprint.
 
 ## Reviewing a part's CAD
 
@@ -202,6 +240,13 @@ the others its dimensions as `min` / `nom` / `max` or `value`, in `unit`.
   datasheet reading lacks: fill it in.
 - A line marked `"unused": true` is a value the drawing gave that this
   package type does not draw with; changing it changes nothing.
+- A package of type `custom` is made of pad groups, each with a number at the end of its
+  keys. `package:columnDX1` / `columnDY1` (the group's centre; negative is left / up),
+  `padPosition1` (`"x, y, x, y"`), `numbers1` (`"1,2,3"`) and `leadSide1` (`left`, `right`,
+  `top`, `bottom`) are yours to change too. A package read from a bottom view is turned by
+  changing the sign of its x places and swapping `left` and `right`.
+- A value read from the datasheet cannot be emptied, only replaced. `null` on a value
+  you typed brings the datasheet's back.
 - Change `package:pattern` when the drawing is another type of package
   than the one chosen. Its own dimensions follow on the next pull as empty
   lines; until then add a line for one (`{"k": "package:pitch", "section":

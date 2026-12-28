@@ -151,7 +151,7 @@ def merge_csv(base, local, server):
     b_head, b, _ = _csv(base)
     l_head, loc, extra = _csv(local)
     s_head, s, _ = _csv(server)
-    if l_head != s_head:
+    if l_head != s_head or not base:       # no base: both sides wrote the first pin table, no ids in common
         return merge_whole(base, local, server)
     lines, conflicts = _three_way(b, loc, s, extra)
     return "\n".join([_csv_line(s_head), *lines]) + "\n", conflicts
