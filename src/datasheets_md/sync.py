@@ -875,7 +875,9 @@ class PushRefused(RepoError):
     pass
 
 
-def push(repo, client, message, say=_quiet):
+def push(repo, client, message, say=_quiet, rerun=False):
+    """`rerun`: the server also reads the family's parts again, from the datasheet and every
+    additional document, once the PDFs this push uploads are digitised."""
     _require_finished(repo)
     report = status(repo)
     blocked = [f["path"] for p in report["parts"] for f in p["files"] if f["state"] in ("read-only-edited", "conflicted")]
@@ -916,6 +918,8 @@ def push(repo, client, message, say=_quiet):
                 "base_etag": _family_files(repo)[folder][name], "content": repo.read(repo.working(f["path"]))}
     result = {"applied": [], "stale": [], "rejected": []}
     extra = documents.to_push(report["documents"])
+    if rerun and not any(row["state"] == "new" for row in extra):
+        raise ApiError("--rerun reads the parts again after adding a document, and there is no new PDF to push")
     if not items and not settings and not datasheets and not families and not extra:
         return result
     cad_changed, cad_parts = False, set()
@@ -983,7 +987,7 @@ def push(repo, client, message, say=_quiet):
                 repo.put(f"{folder}/{name}", file["content"])
                 _family_files(repo).setdefault(folder, {})[name] = file["etag"]
             added_parts |= "ordering.csv" in batch[folder]["files"]
-    documents.push(repo, client, extra, result, say)
+    documents.push(repo, client, extra, result, say, rerun)
     repo.save()
     if added_parts:                 # a new ordering row is a new part: bring its folder in
         result["pull"] = pull(repo, client, say=say)

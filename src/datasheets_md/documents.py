@@ -111,17 +111,18 @@ def _check(repo, path):
     return _member(repo, path)
 
 
-def _upload(repo, client, path):
-    """Attach one PDF to its family. Returns its uuid."""
+def _upload(repo, client, path, rerun):
+    """Attach one PDF to its family; `rerun`: and have its parts read again. Returns the document."""
     part, target, public = _check(repo, path), repo.working(path), is_public(path)
     presigned = client.post("/workspace/components/presign/", {
         "files": [{"filename": target.name, "size": target.stat().st_size}], "is_public": public})["files"][0]
     client.put_file(presigned["url"], target, presigned["headers"])
     return client.post(f"/workspace/components/{part}/documents/",
-                       {"document_key": presigned["key"], "filename": target.name, "make_public": public})["uuid"]
+                       {"document_key": presigned["key"], "filename": target.name, "make_public": public,
+                        **({"rerun_extraction": True} if rerun else {})})
 
 
-def push(repo, client, rows, result, say):
+def push(repo, client, rows, result, say, rerun=False):
     """Remove the deleted documents and upload the new PDFs, one by one; the state is saved
     after each, so a push that stops does not upload one twice. Removals go first: the server
     drops a PDF its family still holds, which a moved one would be."""
@@ -135,8 +136,11 @@ def push(repo, client, rows, result, say):
                 if path.rsplit("/", 1)[0] in held:
                     raise ApiError(held[path.rsplit("/", 1)[0]])
                 say(f"Uploading {path}...")
-                _uploads(repo)[path] = {"document": _upload(repo, client, path)}
+                added = _upload(repo, client, path, rerun)
+                _uploads(repo)[path] = {"document": added["uuid"]}
                 line.update(document="uploaded", public=is_public(path))
+                if rerun:           # an older server ignores it
+                    line["rerun"] = bool(added.get("rerun_requested"))
             else:
                 if moved:
                     _check_move(repo, rows, moved)

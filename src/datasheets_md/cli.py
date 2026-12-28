@@ -180,13 +180,16 @@ def _where(path, error):
 def cmd_push(args, out):
     repo, client = _repo_client(args)
     with repo.lock():
-        result = sync.push(repo, client, args.message, say=out.say)
+        result = sync.push(repo, client, args.message, say=out.say, rerun=args.rerun)
     lines = []
     for r in result["applied"]:
         if r.get("document"):
             lines.append(f"{r['document']:<9} {r['path']}" + (" (public)" if r.get("public") else "") + (
                 ": the server is digitising it; dsmd pull in a few minutes brings its text"
-                if r["document"] == "uploaded" else ""))
+                if r["document"] == "uploaded" else "")
+                + ("; then its parts are read again from all their documents" if r.get("rerun") else ""))
+            if r.get("rerun") is False:
+                lines.append(f"warning   {r['path']}: this server cannot read the parts again")
             continue
         lines.append(f"applied   {r['path']}")
         note = r.get("upstream")
@@ -440,8 +443,10 @@ def parser():
     add("status", cmd_status, "show local changes")
     add("diff", cmd_diff, "show local changes as a diff").add_argument("target", nargs="?", help="part or path")
     add("restore", cmd_restore, "discard local changes").add_argument("target", nargs="?", help="part or path")
-    add("push", cmd_push, "send local changes (parts and settings) to the workspace").add_argument(
-        "-m", "--message", required=True, help="what changed and why")
+    cmd = add("push", cmd_push, "send local changes (parts, settings and documents) to the workspace")
+    cmd.add_argument("-m", "--message", required=True, help="what changed and why")
+    cmd.add_argument("--rerun", action="store_true", help="after the new documents are digitised, extract the parts' "
+                     "parameters, pins and CAD again from the datasheet and all additional documents")
     cmd = add("upstream", cmd_upstream, "list the rows a part's public part changed that wait for your decision; "
                                         "take the public value or keep yours")
     cmd.add_argument("part", help="part number, uuid or folder")
