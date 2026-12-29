@@ -192,6 +192,7 @@ def cmd_push(args, out):
                 lines.append(f"warning   {r['path']}: this server cannot read the parts again")
             continue
         lines.append(f"applied   {r['path']}" + (" (stored, though the answer got lost)" if r.get("late") else ""))
+        lines += [f"note      {r['path']}: {text}" for text in r.get("notes") or []]
         note = r.get("upstream")
         if note and note["touched"]:
             lines.append(f"WARNING   {r['path']}: this push changed rows its public part also changed and that wait "

@@ -1011,6 +1011,8 @@ def _push(repo, client, message, say, rerun):
             line = {"uuid": uuid, "path": entry["path"], "errors": outcome.get("errors") or []}
             if outcome.get("upstream"):
                 line["upstream"] = outcome["upstream"]
+            if outcome.get("notes"):
+                line["notes"] = outcome["notes"]     # what the server says about an applied push
             result.setdefault(outcome["status"], []).append(line)
             if outcome["status"] != "applied":
                 continue
