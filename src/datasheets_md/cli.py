@@ -180,15 +180,19 @@ def _where(path, error):
 def cmd_push(args, out):
     repo, client = _repo_client(args)
     with repo.lock():
-        result = sync.push(repo, client, args.message, say=out.say)
+        result = sync.push(repo, client, args.message, say=out.say, rerun=args.rerun)
     lines = []
     for r in result["applied"]:
         if r.get("document"):
             lines.append(f"{r['document']:<9} {r['path']}" + (" (public)" if r.get("public") else "") + (
                 ": the server is digitising it; dsmd pull in a few minutes brings its text"
-                if r["document"] == "uploaded" else ""))
+                if r["document"] == "uploaded" else "")
+                + ("; then its parts are read again from all their documents" if r.get("rerun") else ""))
+            if r.get("rerun") is False:
+                lines.append(f"warning   {r['path']}: this server cannot read the parts again")
             continue
-        lines.append(f"applied   {r['path']}")
+        lines.append(f"applied   {r['path']}" + (" (stored, though the answer got lost)" if r.get("late") else ""))
+        lines += [f"note      {r['path']}: {text}" for text in r.get("notes") or []]
         note = r.get("upstream")
         if note and note["touched"]:
             lines.append(f"WARNING   {r['path']}: this push changed rows its public part also changed and that wait "
@@ -204,6 +208,9 @@ def cmd_push(args, out):
         pulled = result["pull"]
         lines.append(f"pulled    {pulled['new_parts']} new parts (rows added to ordering.csv)")
         lines += [f"warning   {w}" for w in pulled["warnings"]]
+    if result.get("recovered"):
+        lines += [f"CONFLICT  {c['path']} ({c['conflicts']} rows)" for c in result["recovered"]["conflicts"]]
+        lines += [f"warning   {w}" for w in result["recovered"]["warnings"]]
     if result.get("library_error"):
         lines.append(f"warning   {result['library_error']}")
     out.result(result, "\n".join(lines) or "Nothing to push.")
@@ -336,6 +343,18 @@ def cmd_categories(args, out):
                                 + (f"  [{r['parts']} parts]" if r["parts"] else "") for r in rows))
 
 
+def cmd_changelog(args, out):
+    try:
+        _, client = _repo_client(args)
+    except RepoError:                       # outside a working copy
+        client = _client(args.server)
+    log = sync.changelog(client, args.since)
+    lines = [f"The server runs {log['app_version']}, this is dsmd {__version__}"]
+    for release in log["releases"]:
+        lines += ["", f"{release['version']}  {release['date']}", *(f"  - {change}" for change in release["changes"])]
+    out.result({**log, "dsmd": __version__}, "\n".join(lines))
+
+
 def cmd_feedback(args, out):
     try:
         _, client = _repo_client(args)
@@ -428,8 +447,10 @@ def parser():
     add("status", cmd_status, "show local changes")
     add("diff", cmd_diff, "show local changes as a diff").add_argument("target", nargs="?", help="part or path")
     add("restore", cmd_restore, "discard local changes").add_argument("target", nargs="?", help="part or path")
-    add("push", cmd_push, "send local changes (parts and settings) to the workspace").add_argument(
-        "-m", "--message", required=True, help="what changed and why")
+    cmd = add("push", cmd_push, "send local changes (parts, settings and documents) to the workspace")
+    cmd.add_argument("-m", "--message", required=True, help="what changed and why")
+    cmd.add_argument("--rerun", action="store_true", help="after the new documents are digitised, extract the parts' "
+                     "parameters, pins and CAD again from the datasheet and all additional documents")
     cmd = add("upstream", cmd_upstream, "list the rows a part's public part changed that wait for your decision; "
                                         "take the public value or keep yours")
     cmd.add_argument("part", help="part number, uuid or folder")
@@ -474,6 +495,9 @@ def parser():
     add("pdf", cmd_pdf, "print the path of a part's PDF: its family folder's copy, "
                         "or a download into .dsmd/cache when dsmd.toml has pdf = false").add_argument("part")
     add("open", cmd_open, "open a part's web page").add_argument("part")
+    cmd = add("changelog", cmd_changelog, "what changed in each release of the server and of dsmd, newest first")
+    cmd.add_argument("--since", metavar="VERSION", help="only the server releases after this one, such as 1.2.33")
+    cmd.add_argument("--server")
     add("categories", cmd_categories, "list the catalogue categories (the ids a mapping file's category_map uses)")
     cmd = add("feedback", cmd_feedback, "tell the datasheets.md team about a bug or a missing setting")
     cmd.add_argument("message", nargs="+")

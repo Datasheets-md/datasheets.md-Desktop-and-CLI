@@ -50,6 +50,16 @@ def test_a_dropped_pdf_is_pushed_and_comes_back_as_a_document(repo, server, rel)
     assert documents(repo) == {} and sync.status(repo)["clean"]
 
 
+def test_a_rerun_is_asked_for_only_with_a_new_document(repo, server, capsys):
+    with pytest.raises(ApiError, match="no new PDF"):
+        sync.push(repo, server, "again", rerun=True)
+    drop(repo, f"{DOCS}/a.pdf")
+    result = sync.push(repo, server, "add", rerun=True)
+    assert result["applied"][0]["rerun"] is True and server.reruns == ["a.pdf"]
+    drop(repo, f"{DOCS}/b.pdf")
+    assert "rerun" not in sync.push(repo, server, "add")["applied"][0] and server.reruns == ["a.pdf"]
+
+
 def test_several_at_once_and_one_refused(repo, server):
     drop(repo, f"{DOCS}/a.pdf")
     drop(repo, f"{DOCS}/b.pdf", b"<html>not found</html>")

@@ -180,3 +180,44 @@ def test_get_started_shows_and_sets_the_format_of_a_working_copy_here(window, re
     assert start.cad_button.text() == "None"
     start.set_cad("altium")
     assert repo.config()["cad"] == "altium" and start.cad is None
+
+
+@pytest.fixture
+def unreachable(repo, server, tmp_path, monkeypatch):
+    """A window whose saved sign-in is for a server that does not answer."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(gui, "PREFS", tmp_path / "home" / "gui.json")
+    monkeypatch.setattr(gui.Window, "check_update", lambda self: None)
+
+    def make(address):
+        monkeypatch.setattr(gui, "_signed_in", lambda server: server == address)
+        monkeypatch.setattr(gui.Window, "client", lambda self, **kw: (_ for _ in ()).throw(RuntimeError("HTTP 502")))
+        gui._save_prefs(server=address)
+        gui.application()
+        win = gui.Window()
+        wait_for(lambda: not win.alert.isHidden())
+        return win
+    return make
+
+
+def test_an_unreachable_other_server_offers_the_way_back_to_production(unreachable):
+    win = unreachable("https://old-test-server.example")
+    assert win.start.empty.text() == "Your workspaces could not be loaded."
+    assert win.start.chip.isHidden()                 # no account to show yet
+    assert win.alert.action.text() == "Use datasheets.md"
+    win.alert.action.click()
+    assert win.server == gui.auth.DEFAULT_SERVER == gui._prefs()["server"]
+    assert win.pages.currentWidget() is win.signin and win.alert.isHidden()
+    win.close()
+
+
+def test_production_unreachable_offers_retry(unreachable):
+    win = unreachable(gui.auth.DEFAULT_SERVER)
+    assert win.alert.action.text() == "Retry"
+    win.close()
+
+
+def test_no_workspaces_is_said_only_once_the_account_is_loaded(window):
+    window.me = {"email": "a@example.com"}
+    window.start.show_workspaces([], {})
+    assert window.start.empty.text().startswith("No workspaces yet") and not window.start.chip.isHidden()

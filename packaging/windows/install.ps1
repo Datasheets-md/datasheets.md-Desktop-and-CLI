@@ -6,7 +6,11 @@ current user. No Python needed; admin rights only for the SQLite ODBC driver.
 .DESCRIPTION
 Everything lands in ~/.datasheets-md: a private uv (uv\uv.exe) fetches its own Python
 and the latest datasheets-md from PyPI into uv\, and the commands go into bin\, which
-is put on the user PATH. Running it again upgrades to the latest release.
+is put on the user PATH. Running it again installs the latest release.
+
+Every run starts clean: the saved server, sign-ins and app settings of an earlier install
+are removed, so the app opens on datasheets.md. `dsmd update` and the app's Update button
+keep them. Uninstalling removes them too. Working copies are never touched.
 
 KiCad reads the library database (datasheets.kicad_dbl) through the SQLite ODBC driver.
 dsmd-setup.exe bundles it (odbc\ next to this script) and installs it machine-wide when
@@ -147,6 +151,18 @@ function Remove-OtherInstalls {
     }
 }
 
+# What the app and dsmd remember (datasheets_md user_dir), by name: a working copy could be
+# in the same folder. dsmd before 2.0.1 kept its sign-in under AppData.
+function Remove-Settings {
+    $old = Join-Path $env:LOCALAPPDATA 'datasheets-md\datasheets-md'
+    foreach ($dir in $DsmdDir, $old) {
+        foreach ($name in 'credentials.json', 'credentials.tmp', 'gui.json', 'gui.log', 'update-check.json') {
+            $file = Join-Path $dir $name
+            if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+        }
+    }
+}
+
 function Wait-AppClosed {
     while ($running = Get-Process dsmd, dsmd-gui -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$DsmdDir\*" }) {
         if ($Yes) { throw 'datasheets.md Desktop / dsmd is running; close it and run the installer again' }
@@ -266,6 +282,7 @@ function Install-Dsmd {
     Set-UserPath     # first, or uv warns that bin is not on the PATH
     Write-Host "Installing $Package (latest) with Python $Python"
     Invoke-Uv tool install --upgrade --force --compile-bytecode --python $Python $Package     # compiled now, not on the first start
+    Remove-Settings
     Set-Shortcut
     Confirm-OdbcDriver
     $version = & (Join-Path $BinDir 'dsmd.exe') --version
@@ -274,7 +291,7 @@ function Install-Dsmd {
     Write-Host ''
     Write-Host "Installed $version into $BinDir."
     Write-Host 'Start datasheets.md Desktop from the Start menu.'
-    Write-Host 'Open a new terminal to use dsmd; dsmd update (or this installer) upgrades it.'
+    Write-Host 'Open a new terminal to use dsmd; dsmd update upgrades it.'
 }
 
 function Uninstall-Dsmd {
@@ -283,7 +300,8 @@ function Uninstall-Dsmd {
     Remove-Item $Shortcut, $Icon -ErrorAction SilentlyContinue
     Set-UserPath -Remove
     Remove-Item $UvHome, $BinDir -Recurse -Force -ErrorAction SilentlyContinue
-    Write-Host "dsmd removed. Your sign-ins and settings stay in $DsmdDir; delete that folder to remove them too."
+    Remove-Settings
+    Write-Host 'dsmd removed, with its sign-ins and settings. Your working copies stay where they are.'
     Write-Host 'The SQLite ODBC driver stays installed; other programs may use it.'
 }
 

@@ -10,10 +10,12 @@ Everything here is generated, and put in place by `staged.py`, so a CAD tool can
 
 The Altium library is `datasheets.SchLib` + `datasheets.PcbLib`, joined (`altium.py`)
 from each part's own files, which `cad-library/files?ecad=altium` links. They are kept in
-a cache by realization, so a pull downloads only the parts whose CAD changed. The Cadence
+a cache by content, so a pull downloads only the files that changed, and one that many parts
+share (a 3D model) once. The Cadence
 library (`cadence.py`) is built the same way, in library/cadence/.
 """
 import hashlib
+import io
 import json
 import os
 import platform
@@ -21,12 +23,14 @@ import re
 import shutil
 import sqlite3
 import unicodedata
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 import yaml
 
 from . import altium, cadence
 from .http import ApiError
+from .progress import Steps
 from .staged import LibraryInUse, Staged
 
 LIB = "datasheets"
@@ -50,11 +54,14 @@ CAD_FORMATS = tuple(OUTPUTS)
 _LABELS = {"altium": "Altium ", "concept_hdl": "Cadence "}
 NO_CADENCE = "this server does not export Cadence libraries; set cad in dsmd.toml to another format"
 DOWNLOADS = 8
+ARCHIVE_PARTS = 50      # parts per archive when many files are missing
+ARCHIVE_FROM = 16       # missing files from which the archive is asked for
 KEY_COLUMN = "IPN"
 CAD_PAGE = 100
 STANDARD_COLUMNS = ["IPN", "Value", "Description", "Symbols", "Footprints", "Manufacturer", "MPN", "Package",
                     "Category", "Datasheet", "ComponentUrl"]
 LIBRARY_PAGE = 500
+ROW_PARTS = 200     # the most part uuids cad-library/database takes
 # parameters.jsonl sections that are not parameters: the CAD review and the package block
 _NON_PARAM_SECTIONS = {"cad_review", "package_dimensions", "package_drawing", "land_pattern"}
 _PACKAGE_KEYS = {"package", "package/case", "case", "package / case"}
@@ -76,24 +83,32 @@ def _pick(params, keys):
     return next((p["value"] for p in params if p["key"].strip().lower() in keys), "")
 
 
+def _quiet(*_args, **_kw):
+    pass
+
+
 def fetch_cad(client, say=print, ecad="kicad", uuids=None):
     """Every part's CAD (or only `uuids`'), CAD_PAGE parts per call. A server without paging
     answers everything at once."""
     if uuids is not None:
         uuids = sorted(uuids)
-        return [part for start in range(0, len(uuids), CAD_PAGE)
-                for part in _cad_pages(client, say, ecad, {"parts": ",".join(uuids[start:start + CAD_PAGE])})]
+        parts, steps = [], Steps(say, f"library/ {_LABELS.get(ecad, '')}CAD", len(uuids))
+        for start in range(0, len(uuids), CAD_PAGE):
+            parts += _cad_pages(client, _quiet, ecad, {"parts": ",".join(uuids[start:start + CAD_PAGE])})
+            steps(min(start + CAD_PAGE, len(uuids)))
+        return parts
     return _cad_pages(client, say, ecad, {})
 
 
 def _cad_pages(client, say, ecad, extra):
-    parts, page = [], 1
+    parts, page, steps = [], 1, Steps(say, f"library/ {_LABELS.get(ecad, '')}CAD", 0)
     while True:
         params = {"limit": CAD_PAGE, "page": page, **({"ecad": ecad} if ecad != "kicad" else {}), **extra}
         payload = client.get("/workspace/cad-library/files/", params=params, retry_timeouts=False) or {}
         parts += payload.get("parts") or []
         if "total_count" in payload:
-            say(f"  library/ {_LABELS.get(ecad, '')}CAD {len(parts)}/{payload['total_count']}")
+            steps.total = payload["total_count"]
+            steps(len(parts))
         if not payload.get("has_next"):
             return parts
         page += 1
@@ -124,16 +139,20 @@ def read_component(part_yaml, parameters):
     }
 
 
-def fetch_rows(client, ecad, say=print, limit=LIBRARY_PAGE):
+def fetch_rows(client, ecad, say=print, limit=LIBRARY_PAGE, only=None):
     """The library rows the server builds under the workspace mapping for `ecad`'s export
     (`workspace/cad-library/database/`: its categories are the tables, its exported rules the columns,
     distributor price and stock included), shaped like read_component, and the mapping's
     {"id", "name", "tables": {table: [column, ...]}} (None without one). None from a server
-    without the endpoint, which leaves the part files to build from."""
+    without the endpoint, which leaves the part files to build from. `only`: the part uuids to
+    keep; asked for by uuid when they fit, which a server that cannot do so ignores."""
     components, page = [], 1
+    only = None if only is None else set(only)
+    named = {"parts": ",".join(sorted(only))} if only and len(only) <= ROW_PARTS else {}
     while True:
         try:
-            payload = client.get("/workspace/cad-library/database/", params={"ecad": ecad, "page": page, "limit": limit})
+            payload = client.get("/workspace/cad-library/database/", params={"ecad": ecad, "page": page, "limit": limit,
+                                                                                   **named})
         except ApiError as e:
             if e.status == 404:
                 return None
@@ -143,7 +162,7 @@ def fetch_rows(client, ecad, say=print, limit=LIBRARY_PAGE):
         components += [{"part_number": r["part_number"], "description": r["description"],
                         "manufacturer": r["manufacturer"], "package": r["package"], "category": r["table"],
                         "value": r["value"], "datasheet": r.get("datasheet"), "parameters": [{"key": k, "value": v} for k, v in r["values"].items()]}
-                       for r in payload["parts"]]
+                       for r in payload["parts"] if only is None or r["uuid"] in only]
         say(f"  library/ rows {len(components)}")
         if not payload.get("has_next"):
             mapping = payload.get("mapping")
@@ -158,9 +177,10 @@ def cad_entries(client, cache_dir, ecad, delta=None, say=print):
     ({"epoch", "changed", "gone"}, from the sync manifest) re-reads only the `changed`
     parts and drops the `gone` ones; every part is read again when there is no delta,
     when `changed` is None, or when the entries were kept under another `epoch` (a style,
-    mapping or writer change on the server)."""
+    mapping or writer change on the server). `delta["only"]` (a sparse copy) names the parts
+    the library holds: no other is read or kept."""
     folder = os.path.join(cache_dir, "entries", ecad)
-    epoch = (delta or {}).get("epoch")
+    epoch, only = (delta or {}).get("epoch"), (delta or {}).get("only")
     try:
         with open(os.path.join(folder, "epoch"), encoding="utf-8") as fh:
             kept = fh.read()
@@ -169,7 +189,7 @@ def cad_entries(client, cache_dir, ecad, delta=None, say=print):
     entries = {}
     if delta is None or delta.get("changed") is None or not epoch or kept != epoch:
         shutil.rmtree(folder, ignore_errors=True)
-        fresh, gone = fetch_cad(client, say, ecad), set()
+        fresh, gone = fetch_cad(client, say, ecad, uuids=only), set()
     else:
         for name in os.listdir(folder):
             if name.endswith(".json"):
@@ -177,6 +197,8 @@ def cad_entries(client, cache_dir, ecad, delta=None, say=print):
                     entries[name[:-5]] = json.load(fh)
         changed = set(delta["changed"])
         gone = set(delta.get("gone") or ()) | changed     # a changed part the export no longer lists is gone too
+        if only is not None:
+            changed, gone = changed & set(only), gone | (entries.keys() - set(only))
         fresh = fetch_cad(client, say, ecad, uuids=changed) if changed else []
         say(f"  library/ {_LABELS.get(ecad, '')}CAD: {len(fresh)} changed, "
             f"{len(entries.keys() - gone)} unchanged")
@@ -444,42 +466,94 @@ def _lib_tables():
 
 # ----- build ---------------------------------------------------------------------------------
 
-def _cached_files(client, parts, suffixes, cache_dir):
-    """[{name: bytes}] per part: its `files` ending in `suffixes`, from the cache (by realization)
-    or the server. The cache keeps only what this build used. Returns (files, downloaded)."""
-    def path(digest, entry):
-        return os.path.join(cache_dir, digest or "nohash", entry["name"])
+def _archived(client, ecad, items, steps):
+    """{target: bytes} of the missing `items`, from the export's archives of their parts: a file
+    each would be a request each. What an archive does not bring is left to be downloaded."""
+    targets, out = {}, {}
+    for target, _, digest, entry, uuid in items:
+        targets[f"{uuid}/{entry['name']}"] = target, digest
+    uuids = sorted({item[4] for item in items})
+
+    def fetch(some):
+        try:
+            data = client.get("/workspace/cad-library/files/", raw=True, retry_timeouts=False,
+                              params={"ecad": ecad, "parts": ",".join(some), "archive": "zip"}).content
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                return {name: archive.read(name) for name in archive.namelist() if name in targets}
+        except (ApiError, zipfile.BadZipFile):
+            return {}
+    with ThreadPoolExecutor(2) as pool:
+        for got in pool.map(fetch, [uuids[n:n + ARCHIVE_PARTS] for n in range(0, len(uuids), ARCHIVE_PARTS)]):
+            for name, data in got.items():
+                target, digest = targets[name]
+                if hashlib.sha256(data).hexdigest() == digest:
+                    out[target] = data
+            steps(len(out))
+    return out
+
+
+def _cached_files(client, parts, suffixes, cache_dir, ecad=None, say=_quiet, label=""):
+    """[{name: bytes}] per part: its `files` ending in `suffixes`, from the cache or the server.
+    A file is kept, and downloaded, once by its sha256 (the manifest's `outputs`), or by the
+    part's realization from a server that names none. The cache keeps only what this build used.
+    With `ecad`, many missing files come in archives of their parts. Returns (files, how many
+    were downloaded, how many were in the cache)."""
+    def path(digest, name):
+        return os.path.join(cache_dir, digest or "nohash", name)
+
+    def on_disk(item):
+        target, realization, digest, entry, _ = item
+        return [p for p in (target, path(realization, entry["name"])) if os.path.exists(p)] if digest else []
 
     def load(item):
-        target = path(*item)
-        if item[0] and os.path.exists(target):
-            with open(target, "rb") as fh:
-                return fh.read(), False
-        data = client.get(f"{client.server}{item[1]['url']}", raw=True).content
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        with open(target, "wb") as fh:
-            fh.write(data)
-        return data, True
+        target, _, _, entry, _ = item
+        kept = on_disk(item)
+        if kept:                    # the second: where dsmd up to 3.0.7 kept it
+            with open(kept[0], "rb") as fh:
+                data = fh.read()
+        else:
+            data = archived.get(target) or client.get(f"{client.server}{entry['url']}", raw=True).content
+        if target not in kept:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(f"{target}.part", "wb") as fh:
+                fh.write(data)
+            os.replace(f"{target}.part", target)      # a stopped build leaves no half file to be taken for the whole
+        return data, not kept
 
-    wanted = [[((part.get("manifest") or {}).get("realization_hash") or "", entry)
-               for entry in part.get("files") or [] if entry["name"].lower().endswith(suffixes)] for part in parts]
-    flat = [item for items in wanted for item in items]
+    wanted = []
+    for part in parts:
+        manifest = part.get("manifest") or {}
+        realization = manifest.get("realization_hash") or ""
+        sha = {output["name"]: output.get("sha256") for output in manifest.get("outputs") or []}
+        wanted.append([(path(digest, entry["name"]), realization, digest, entry, part["uuid"])
+                       for entry in part.get("files") or [] if entry["name"].lower().endswith(suffixes)
+                       for digest in [sha.get(entry["name"]) or realization]])
+    files = {item[0]: item for items in wanted for item in items}
+    missing = [item for item in files.values() if not on_disk(item)]
+    steps = Steps(say, f"library/ {label}", len(missing), every=10)
+    archived = _archived(client, ecad, missing, steps) if ecad and len(missing) >= ARCHIVE_FROM else {}
     with ThreadPoolExecutor(DOWNLOADS) as pool:
-        loaded = dict(zip([path(*item) for item in flat], pool.map(load, flat)))
+        loaded, done = {}, len(archived)
+        for target, got in zip(files, pool.map(load, files.values())):
+            loaded[target] = got
+            if got[1] and target not in archived:
+                done += 1
+                steps(done)
     keep = {os.path.dirname(p) for p in loaded}
     for name in os.listdir(cache_dir) if os.path.isdir(cache_dir) else []:
         if os.path.join(cache_dir, name) not in keep:
             shutil.rmtree(os.path.join(cache_dir, name), ignore_errors=True)
-    out = [{entry["name"]: loaded[path(digest, entry)][0] for digest, entry in items} for items in wanted]
-    return out, sum(new for _, new in loaded.values())
+    fresh = sum(new for _, new in loaded.values())
+    return [{item[3]["name"]: loaded[item[0]][0] for item in items} for items in wanted], fresh, len(loaded) - fresh
 
 
 def _altium_files(client, parts, cache_dir, say):
     """[(schlib bytes or None, pcblib bytes or None)] per part."""
-    files, fresh = _cached_files(client, parts, (".schlib", ".pcblib"), cache_dir)
+    files, fresh, kept = _cached_files(client, parts, (".schlib", ".pcblib"), cache_dir, ecad="altium", say=say,
+                                       label="Altium files")
     if parts and not any(files):
         raise ApiError("the server sent no Altium files; it may not support Altium export yet")
-    say(f"  library/ Altium files: {fresh} downloaded, {sum(map(len, files)) - fresh} unchanged")
+    say(f"  library/ Altium files: {fresh} downloaded, {kept} unchanged")
     out = []
     for named in files:
         by_ext = {name.rsplit(".", 1)[1]: data for name, data in named.items()}
@@ -496,8 +570,9 @@ def build_cadence(client, stage, cache_dir, components, say=print, delta=None):
         if e.status == 400:
             raise ApiError(NO_CADENCE, status=400) from e
         raise
-    files, fresh = _cached_files(client, entries, (".zip", ".step", ".stp"), os.path.join(cache_dir, "concept_hdl"))
-    say(f"  library/ Cadence files: {fresh} downloaded, {sum(map(len, files)) - fresh} unchanged")
+    files, fresh, kept = _cached_files(client, entries, (".zip", ".step", ".stp"), os.path.join(cache_dir, "concept_hdl"),
+                                       say=say, label="Cadence files")
+    say(f"  library/ Cadence files: {fresh} downloaded, {kept} unchanged")
     rows = {c["part_number"]: {"VALUE": c.get("value") or c["part_number"], "DESCRIPTION": c["description"],
                                "MANUFACTURER": c["manufacturer"], "PACKAGE": c["package"], "CATEGORY": c["category"],
                                **{p["key"]: p["value"] for p in c["parameters"]}} for c in components}
@@ -558,13 +633,14 @@ def build(client, out_dir, *, components=(), formats=("kicad",), sqlite=True, ca
     say("Building library/...")
     # the server's rows under the CAD mapping; the pulled part files on a server without them
     main = "kicad" if kicad or not (altium or allegro) else "altium" if altium else "concept_hdl"
-    fetched = fetch_rows(client, main, say)
+    only = (delta or {}).get("only")
+    fetched = fetch_rows(client, main, say, only=only)
     components, mapping = fetched if fetched is not None else (list(components), None)
     alt_components, alt_mapping, alt_sqlite = components, mapping, SQLITE
     if fetched is not None and kicad and altium:
         head = client.get("/workspace/cad-library/database/", params={"ecad": "altium", "limit": 1}).get("mapping")
         if (head or {}).get("id") != (mapping or {}).get("id"):
-            (alt_components, alt_mapping), alt_sqlite = fetch_rows(client, "altium", say), ALTIUM_SQLITE
+            (alt_components, alt_mapping), alt_sqlite = fetch_rows(client, "altium", say, only=only), ALTIUM_SQLITE
     parts = cad_entries(client, cache_dir, "kicad", delta, say) if kicad else []
     delivered = ref_map(parts) if kicad else {}
     columns = param_columns(components, mapping)
@@ -592,7 +668,8 @@ def build(client, out_dir, *, components=(), formats=("kicad",), sqlite=True, ca
             hashes[f"{LIB}.kicad_sym"] = put(f"{LIB}.kicad_sym", merge_symbols(parts))
             symbols = sum(1 for p in parts if (p.get("kicad_sym") or "").strip())
         # a footprint names its 3D model `./<name>.step`: the STEP goes next to it
-        models, fresh = _cached_files(client, parts, (".step", ".stp"), os.path.join(cache_dir, "kicad"))
+        models, fresh, _ = _cached_files(client, parts, (".step", ".stp"), os.path.join(cache_dir, "kicad"),
+                                         say=say, label="3D models")
         for part, named in zip(parts, models):
             name = _footprint_name(part.get("footprint_ref") or "")
             if name and part.get("kicad_mod"):
@@ -608,7 +685,7 @@ def build(client, out_dir, *, components=(), formats=("kicad",), sqlite=True, ca
     if altium:
         symbols, footprints = symbols or altium_symbols, footprints or altium_footprints
     if allegro:
-        own = fetch_rows(client, "concept_hdl", say) if fetched is not None and main != "concept_hdl" else None
+        own = fetch_rows(client, "concept_hdl", say, only=only) if fetched is not None and main != "concept_hdl" else None
         written, cells, drawings = build_cadence(client, stage, cache_dir, own[0] if own else components, say, delta)
         hashes.update(written)
         say(f"library/ Cadence: {cells} symbols, {drawings} footprints, {cadence.PTF}")

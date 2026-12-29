@@ -4,6 +4,7 @@ import pytest
 from conftest import MD, PART, PATH, SHEET, etag, jsonl, row
 
 from datasheets_md import cli, sync
+from datasheets_md.merge import merge
 from datasheets_md.repo import Repo, RepoError
 
 
@@ -491,6 +492,21 @@ def test_status_and_pull_show_rows_to_decide(repo, server, capsys, online):
     assert "2 rows to decide" in capsys.readouterr().out
 
 
+def test_push_shows_what_the_server_says_about_an_applied_part(repo, server, capsys, online, monkeypatch):
+    post = server.post
+
+    def noted(path, body, *args, **kwargs):
+        out = post(path, body, *args, **kwargs)
+        for part in out.get("parts") or []:
+            part["notes"] = ["The footprint is not proposed to the public part: it is your own."]
+        return out
+    monkeypatch.setattr(server, "post", noted)
+    rel = f"{PATH}/parameters.jsonl"
+    repo.write(repo.working(rel), repo.read(repo.working(rel)).replace('"20"', '"25"'))
+    assert cli.main(["-C", str(repo.root), "push", "-m", "Icc"]) == 0
+    assert f"note      {PATH}: The footprint is not proposed" in capsys.readouterr().out
+
+
 def test_push_warns_and_names_the_offered_rows_it_changed(repo, server, capsys, online):
     _offer(server)
     rel = f"{PATH}/parameters.jsonl"
@@ -640,3 +656,24 @@ def test_a_clone_with_datasheet_md_files_takes_the_pdf_names_with_its_edits(serv
     sync.pull(repo, server)
     assert repo.read(repo.working(f"{SHEET}/sn74hc00-rev-f.md")) == edited and not repo.working(MD).exists()
     assert sync.status(repo)["clean"]
+
+
+def test_a_pins_csv_written_for_a_part_without_cad_is_pushed(repo, server):
+    files = server.parts[PART]["files"]
+    for name in ("pins.csv", "cad.yaml"):
+        files.pop(name, None)
+    sync.pull(repo, server)
+    rel = f"{PATH}/pins.csv"
+    assert not repo.working(rel).exists() and sync.status(repo)["clean"]
+    text = "id,number,name,etype,on_symbol,description,source\n,1,IN,input,true,,\n"
+    repo.write(repo.working(rel), text)
+    assert states(repo) == {rel: "new"}
+    assert "+,1,IN,input,true,," in sync.diff(repo)
+    assert sync.push(repo, server, "first pins")["applied"]
+    assert server.pushes[-1]["parts"][0]["files"] == {"pins.csv": {"base_etag": "", "content": text}}
+
+
+def test_first_pins_on_both_sides_are_a_conflict():
+    head = "id,number,name,etype,on_symbol,description,source\n"
+    text, conflicts = merge("pins.csv", None, head + ",1,IN,input,true,,\n", head + "p1,1,IN,input,true,,\n")
+    assert conflicts == 1 and text.count("IN") == 2
