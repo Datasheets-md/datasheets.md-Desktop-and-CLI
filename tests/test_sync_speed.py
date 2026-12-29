@@ -5,9 +5,11 @@ import io
 import sqlite3
 import zipfile
 
-from conftest import PART
+import pytest
+from conftest import PART, PATH
 
-from datasheets_md import library, sync
+from datasheets_md import library, progress, sync
+from datasheets_md.http import ApiError
 
 MODEL = b"ISO-10303-21;"
 
@@ -170,3 +172,68 @@ def test_downloads_run_ahead_in_order_but_only_a_few():
     got = sync._ahead(call, range(20))
     assert next(got) == 0 and len(asked) <= sync.PARALLEL
     assert list(got) == [n * 10 for n in range(1, 20)] and sorted(asked) == list(range(20))
+
+
+def test_a_long_step_says_how_much_is_left(monkeypatch):
+    now, said = [100.0], []
+    monkeypatch.setattr(progress.time, "monotonic", lambda: now[0])
+    steps = progress.Steps(said.append, "PDFs", 40, every=10)
+    for done, at in ((1, 101), (10, 104), (20, 120), (30, 400), (40, 500)):
+        now[0] = at
+        steps(done)
+    assert said == ["  PDFs 10/40", "  PDFs 20/40, about 20 s left", "  PDFs 30/40, about 2 min left", "  PDFs 40/40"]
+    assert [progress.read(line) for line in said] == [(10, 40), (20, 40), (30, 40), (40, 40)]
+    assert progress.read("Building library/...") is None
+
+
+def _edit(repo):
+    rel = f"{PATH}/parameters.jsonl"
+    repo.write(repo.working(rel), repo.read(repo.working(rel)).replace('"1.9"', '"2.0"'))
+
+
+def _lose(server, monkeypatch, down=False):
+    """The server stores the first push, its answer gets lost, and the client sends it again."""
+    post = server.post
+
+    def lost(path, body=None, **kw):
+        if path == "/workspace/sync/push/":
+            post(path, body, **kw)
+            if down:
+                raise ApiError("cannot reach the server", 0)
+            server.retried = True
+        return post(path, body, **kw)
+    monkeypatch.setattr(server, "post", lost)
+
+
+def test_a_push_stored_though_its_answer_got_lost_is_not_stale(server, repo, monkeypatch):
+    _edit(repo)
+    _lose(server, monkeypatch)
+    result = sync.push(repo, server, "x")
+    assert result["stale"] == [] and [(r["uuid"], r["late"]) for r in result["applied"]] == [(PART, True)]
+    assert result["recovered"]["conflicts"] == [] and sync.status(repo)["nothing_to_push"]
+
+
+def test_a_push_that_met_a_real_change_stays_stale(server, repo, monkeypatch):
+    _edit(repo)
+    server.parts[PART]["files"]["parameters.jsonl"] += '{"k":"z","section":"power","name":"P","value":"1"}\n'
+    server.touch(PART)
+    assert [r["uuid"] for r in sync.push(repo, server, "x")["stale"]] == [PART]      # sent once: no pull of its own
+    server_post = server.post
+
+    def again(path, body=None, **kw):
+        server.retried |= path == "/workspace/sync/push/"
+        return server_post(path, body, **kw)
+    monkeypatch.setattr(server, "post", again)
+    result = sync.push(repo, server, "x")
+    assert [r["uuid"] for r in result["stale"]] == [PART] and result["applied"] == []
+    assert not sync.status(repo)["nothing_to_push"]
+
+
+def test_a_push_without_any_answer_says_what_to_do(server, repo, monkeypatch):
+    _edit(repo)
+    _lose(server, monkeypatch, down=True)
+    with pytest.raises(ApiError, match="may have stored the push all the same: run dsmd pull"):
+        sync.push(repo, server, "x")
+    monkeypatch.undo()
+    sync.pull(repo, server)
+    assert sync.status(repo)["nothing_to_push"]

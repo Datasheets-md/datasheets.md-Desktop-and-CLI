@@ -18,6 +18,7 @@ import yaml
 
 from . import __version__, documents, library
 from .http import ApiError
+from .progress import Steps
 from .staged import LibraryInUse
 from .merge import has_conflict, merge
 from .repo import MARKDOWN, Repo, RepoError
@@ -84,9 +85,10 @@ def _download(client, paths, say=_quiet):
     put each batch on disk as it arrives."""
     starts = range(0, len(paths), BATCH_FILES)
     batches = _ahead(lambda start: client.post(f"{SYNC}/files/", {"paths": paths[start:start + BATCH_FILES]})["files"], starts)
+    steps = Steps(say, "downloaded", len(paths), " files")
     for start, files in zip(starts, batches):
         yield files
-        say(f"  downloaded {min(start + BATCH_FILES, len(paths))}/{len(paths)} files")
+        steps(min(start + BATCH_FILES, len(paths)))
 
 
 def _markdown(client, folders, say=_quiet):
@@ -112,6 +114,7 @@ def _markdown(client, folders, say=_quiet):
                       if n.startswith(IMAGES + "/") and not n.endswith("/")}
             return folder, (archive.read(md).decode("utf-8"), images)
     pool = ThreadPoolExecutor(max_workers=8)
+    steps = Steps(say, "datasheets", len(folders), every=1 if len(folders) <= 20 else 10)
     try:
         futures = {pool.submit(one, folder, sheet) for folder, sheet in folders.items()}
         for done, future in enumerate(as_completed(futures), 1):
@@ -119,8 +122,7 @@ def _markdown(client, folders, say=_quiet):
             folder, got = future.result()
             if got:
                 yield (folder, *got)
-            if len(folders) <= 20 or done % 10 == 0 or done == len(folders):
-                say(f"  datasheets {done}/{len(folders)}")
+            steps(done)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
@@ -225,6 +227,7 @@ def _sync_pdfs(repo, client, manifest, say=_quiet):
             if exc.status == 404:
                 return None
             raise
+    steps = Steps(say, "PDFs", len(todo), every=1 if len(todo) <= 20 else 10)
     for done, ((folder, pdf), resp) in enumerate(zip(todo.items(), _ahead(one, todo.values())), 1):
         if resp is None:
             continue
@@ -232,8 +235,8 @@ def _sync_pdfs(repo, client, manifest, say=_quiet):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(resp.content)
         have[folder] = {"name": pdf["name"], "etag": pdf["etag"]}
-        if len(todo) <= 20 or done % 10 == 0 or done == len(todo):
-            say(f"  PDFs {done}/{len(todo)}")
+        steps(done)
+        if done % 10 == 0:
             repo.save()
     repo.save()
     return len(have)
@@ -909,6 +912,31 @@ class PushRefused(RepoError):
 
 
 def push(repo, client, message, say=_quiet, rerun=False):
+    """`_push`, and what became of a push whose answer got lost. Sent again, a push the server had
+    stored comes back as stale: a pull tells which parts it did store. Those are `applied`, with
+    `late`; the pull's report is `recovered`."""
+    client.retried = False
+    try:
+        result = _push(repo, client, message, say, rerun)
+    except ApiError as exc:
+        repo.save()                 # what the earlier requests stored
+        if exc.status not in (0, 502, 503, 504):
+            raise
+        raise ApiError(f"{exc}. The server may have stored the push all the same: run dsmd pull when it answers again. "
+                       "What was stored then no longer shows as changed; push the rest again", exc.status, exc.code) from None
+    if client.retried and result["stale"]:
+        say("The answer to this push got lost once; pulling to see what the server stored...")
+        result["recovered"] = pull(repo, client, say=say)
+        now = status(repo)
+        left = {p["uuid"] for p in now["parts"]} | {row["path"] for row in now["settings"] + now["datasheets"]}
+        left |= {row["path"].rsplit("/", 1)[0] for row in now["families"]}
+        stored = [row for row in result["stale"] if row.get("uuid", row["path"]) not in left]
+        result["stale"] = [row for row in result["stale"] if row not in stored]
+        result["applied"] += [{**row, "late": True} for row in stored]
+    return result
+
+
+def _push(repo, client, message, say, rerun):
     """`rerun`: the server also reads the family's parts again, from the datasheet and every
     additional document, once the PDFs this push uploads are digitised."""
     _require_finished(repo)

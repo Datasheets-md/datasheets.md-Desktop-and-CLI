@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import APP_NAME, __version__, auth, library, sync, update, user_dir
+from .. import APP_NAME, __version__, auth, library, progress, sync, update, user_dir
 from ..http import ApiError, Client
 from ..repo import Repo, RepoError
 from . import model, open_log, theme
@@ -1054,7 +1054,7 @@ class Window(QMainWindow):
         self.setCentralWidget(central)
 
         self.progress = QProgressBar()
-        self.progress.setRange(0, 0)            # no total known: a moving bar that says "alive"
+        self.progress.setRange(0, 0)
         self.progress.setFixedWidth(140)
         self.busy_label = label()
         self.statusBar().addWidget(self.progress)
@@ -1145,6 +1145,9 @@ class Window(QMainWindow):
     def tick(self):
         """Elapsed time + the latest log line, so a long job visibly moves."""
         seconds = int(time.monotonic() - self.started)
+        done, total = progress.read(self.last_line) or (0, 0)       # 0, 0: a moving bar that says "alive"
+        self.progress.setRange(0, total)
+        self.progress.setValue(done)
         self.busy_label.setText(f"{self.job_name}  {seconds // 60}:{seconds % 60:02d}  {self.last_line}")
 
     def run(self, name, job, on_done):

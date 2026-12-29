@@ -50,6 +50,7 @@ class Client:
         self.server = server.rstrip("/")
         self.auth = auth
         self.workspace_id = workspace_id
+        self.retried = False        # a call was sent again though the server may have done its work already
         self.session = session or requests.Session()
         self.session.headers["User-Agent"] = f"dsmd/{__version__}"
 
@@ -68,12 +69,14 @@ class Client:
             except requests.RequestException as exc:
                 if attempt == RETRIES or (not retry_timeouts and isinstance(exc, requests.Timeout)):
                     raise ApiError(f"cannot reach {self.server}: {exc}") from None
+                self.retried = True
                 time.sleep(2 ** attempt)
                 continue
             if resp.status_code == 401 and not refreshed and self.auth.refresh():
                 refreshed = True
                 continue
             if resp.status_code in RETRY_STATUSES and attempt < RETRIES and (retry_timeouts or resp.status_code != 504):
+                self.retried |= resp.status_code != 429
                 delay = resp.headers.get("Retry-After")
                 time.sleep(min(float(delay), 30) if delay and delay.isdigit() else 2 ** attempt)
                 continue

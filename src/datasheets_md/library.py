@@ -30,6 +30,7 @@ import yaml
 
 from . import altium, cadence
 from .http import ApiError
+from .progress import Steps
 from .staged import LibraryInUse, Staged
 
 LIB = "datasheets"
@@ -82,24 +83,32 @@ def _pick(params, keys):
     return next((p["value"] for p in params if p["key"].strip().lower() in keys), "")
 
 
+def _quiet(*_args, **_kw):
+    pass
+
+
 def fetch_cad(client, say=print, ecad="kicad", uuids=None):
     """Every part's CAD (or only `uuids`'), CAD_PAGE parts per call. A server without paging
     answers everything at once."""
     if uuids is not None:
         uuids = sorted(uuids)
-        return [part for start in range(0, len(uuids), CAD_PAGE)
-                for part in _cad_pages(client, say, ecad, {"parts": ",".join(uuids[start:start + CAD_PAGE])})]
+        parts, steps = [], Steps(say, f"library/ {_LABELS.get(ecad, '')}CAD", len(uuids))
+        for start in range(0, len(uuids), CAD_PAGE):
+            parts += _cad_pages(client, _quiet, ecad, {"parts": ",".join(uuids[start:start + CAD_PAGE])})
+            steps(min(start + CAD_PAGE, len(uuids)))
+        return parts
     return _cad_pages(client, say, ecad, {})
 
 
 def _cad_pages(client, say, ecad, extra):
-    parts, page = [], 1
+    parts, page, steps = [], 1, Steps(say, f"library/ {_LABELS.get(ecad, '')}CAD", 0)
     while True:
         params = {"limit": CAD_PAGE, "page": page, **({"ecad": ecad} if ecad != "kicad" else {}), **extra}
         payload = client.get("/workspace/cad-library/files/", params=params, retry_timeouts=False) or {}
         parts += payload.get("parts") or []
         if "total_count" in payload:
-            say(f"  library/ {_LABELS.get(ecad, '')}CAD {len(parts)}/{payload['total_count']}")
+            steps.total = payload["total_count"]
+            steps(len(parts))
         if not payload.get("has_next"):
             return parts
         page += 1
@@ -457,7 +466,7 @@ def _lib_tables():
 
 # ----- build ---------------------------------------------------------------------------------
 
-def _archived(client, ecad, items):
+def _archived(client, ecad, items, steps):
     """{target: bytes} of the missing `items`, from the export's archives of their parts: a file
     each would be a request each. What an archive does not bring is left to be downloaded."""
     targets, out = {}, {}
@@ -479,10 +488,11 @@ def _archived(client, ecad, items):
                 target, digest = targets[name]
                 if hashlib.sha256(data).hexdigest() == digest:
                     out[target] = data
+            steps(len(out))
     return out
 
 
-def _cached_files(client, parts, suffixes, cache_dir, ecad=None):
+def _cached_files(client, parts, suffixes, cache_dir, ecad=None, say=_quiet, label=""):
     """[{name: bytes}] per part: its `files` ending in `suffixes`, from the cache or the server.
     A file is kept, and downloaded, once by its sha256 (the manifest's `outputs`), or by the
     part's realization from a server that names none. The cache keeps only what this build used.
@@ -519,10 +529,16 @@ def _cached_files(client, parts, suffixes, cache_dir, ecad=None):
                        for entry in part.get("files") or [] if entry["name"].lower().endswith(suffixes)
                        for digest in [sha.get(entry["name"]) or realization]])
     files = {item[0]: item for items in wanted for item in items}
-    missing = [item for item in files.values() if not on_disk(item)] if ecad else []
-    archived = _archived(client, ecad, missing) if len(missing) >= ARCHIVE_FROM else {}
+    missing = [item for item in files.values() if not on_disk(item)]
+    steps = Steps(say, f"library/ {label}", len(missing), every=10)
+    archived = _archived(client, ecad, missing, steps) if ecad and len(missing) >= ARCHIVE_FROM else {}
     with ThreadPoolExecutor(DOWNLOADS) as pool:
-        loaded = dict(zip(files, pool.map(load, files.values())))
+        loaded, done = {}, len(archived)
+        for target, got in zip(files, pool.map(load, files.values())):
+            loaded[target] = got
+            if got[1] and target not in archived:
+                done += 1
+                steps(done)
     keep = {os.path.dirname(p) for p in loaded}
     for name in os.listdir(cache_dir) if os.path.isdir(cache_dir) else []:
         if os.path.join(cache_dir, name) not in keep:
@@ -533,7 +549,8 @@ def _cached_files(client, parts, suffixes, cache_dir, ecad=None):
 
 def _altium_files(client, parts, cache_dir, say):
     """[(schlib bytes or None, pcblib bytes or None)] per part."""
-    files, fresh, kept = _cached_files(client, parts, (".schlib", ".pcblib"), cache_dir, ecad="altium")
+    files, fresh, kept = _cached_files(client, parts, (".schlib", ".pcblib"), cache_dir, ecad="altium", say=say,
+                                       label="Altium files")
     if parts and not any(files):
         raise ApiError("the server sent no Altium files; it may not support Altium export yet")
     say(f"  library/ Altium files: {fresh} downloaded, {kept} unchanged")
@@ -553,7 +570,8 @@ def build_cadence(client, stage, cache_dir, components, say=print, delta=None):
         if e.status == 400:
             raise ApiError(NO_CADENCE, status=400) from e
         raise
-    files, fresh, kept = _cached_files(client, entries, (".zip", ".step", ".stp"), os.path.join(cache_dir, "concept_hdl"))
+    files, fresh, kept = _cached_files(client, entries, (".zip", ".step", ".stp"), os.path.join(cache_dir, "concept_hdl"),
+                                       say=say, label="Cadence files")
     say(f"  library/ Cadence files: {fresh} downloaded, {kept} unchanged")
     rows = {c["part_number"]: {"VALUE": c.get("value") or c["part_number"], "DESCRIPTION": c["description"],
                                "MANUFACTURER": c["manufacturer"], "PACKAGE": c["package"], "CATEGORY": c["category"],
@@ -650,7 +668,8 @@ def build(client, out_dir, *, components=(), formats=("kicad",), sqlite=True, ca
             hashes[f"{LIB}.kicad_sym"] = put(f"{LIB}.kicad_sym", merge_symbols(parts))
             symbols = sum(1 for p in parts if (p.get("kicad_sym") or "").strip())
         # a footprint names its 3D model `./<name>.step`: the STEP goes next to it
-        models, fresh, _ = _cached_files(client, parts, (".step", ".stp"), os.path.join(cache_dir, "kicad"))
+        models, fresh, _ = _cached_files(client, parts, (".step", ".stp"), os.path.join(cache_dir, "kicad"),
+                                         say=say, label="3D models")
         for part, named in zip(parts, models):
             name = _footprint_name(part.get("footprint_ref") or "")
             if name and part.get("kicad_mod"):
