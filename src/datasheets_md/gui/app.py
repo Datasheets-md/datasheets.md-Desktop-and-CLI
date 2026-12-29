@@ -503,13 +503,14 @@ class StartPage(GlowPage):
         self.avatar = avatar("?")
         self.who = label("", "muted")
         self.back = button("Back to the working copy", slot=win.show_work)
-        chip = frame(card="true")
-        chip.setStyleSheet("QFrame { border-radius: 16px; }")
-        box("h", self.avatar, self.who, spacing=8, margins=(4, 4, 12, 4), parent=chip)
+        self.chip = frame(card="true")
+        self.chip.setStyleSheet("QFrame { border-radius: 16px; }")
+        self.chip.hide()                        # until the account is loaded
+        box("h", self.avatar, self.who, spacing=8, margins=(4, 4, 12, 4), parent=self.chip)
         header = box("h", box("v", label("Let's get started", "h1"),
                               label("Clone a datasheets.md workspace to a folder on this computer, "
                                     "or open one you already have.", "lead", wrap=True), spacing=10),
-                     None, box("v", chip, self.back, None, spacing=10), spacing=24)
+                     None, box("v", self.chip, self.back, None, spacing=10), spacing=24)
         self.filter = QLineEdit(placeholderText="Filter your workspaces")
         self.filter.setProperty("pill", True)
         self.filter.addAction(icon("magnify", C["secondary"], 18), QLineEdit.LeadingPosition)
@@ -562,9 +563,15 @@ class StartPage(GlowPage):
                 self.list.setCurrentItem(item)
         if self.list.currentItem() is None and self.list.count():
             self.list.setCurrentRow(0)
-        self.empty.setText("" if workspaces else "No workspaces yet. Create one on datasheets.md, then refresh.")
+        self.chip.setVisible(self.win.me is not None)
+        self.empty.setText("" if workspaces or self.win.me is None
+                           else "No workspaces yet. Create one on datasheets.md, then refresh.")
         self.apply_filter()
         self.update_actions()
+
+    def show_failed(self):
+        if not self.list.count():
+            self.empty.setText("Your workspaces could not be loaded.")
 
     def selected(self):
         item = self.list.currentItem()
@@ -1351,7 +1358,11 @@ class Window(QMainWindow):
             if not _signed_in(self.server):
                 self.pages.setCurrentWidget(self.signin)
             else:
-                self.alert.show_message(f"Cannot reach {server}: {message}", "error", "Retry", self.refresh_account)
+                self.start.show_failed()
+                # A server saved here long ago (a test server) would otherwise leave no visible way back
+                action = ("Retry", self.refresh_account) if self.repo or server == auth.DEFAULT_SERVER else \
+                    ("Use datasheets.md", lambda: self.set_server(auth.DEFAULT_SERVER))
+                self.alert.show_message(f"Cannot reach {server}: {message}", "error", *action)
         self.run_background(job, done, failed)
 
     def do_sign_in(self):
@@ -1382,6 +1393,7 @@ class Window(QMainWindow):
         self.server = server
         _save_prefs(server=server)
         self.signin.set_server(server)
+        self.alert.hide()                       # it spoke of the server before
         self.me, self.workspaces = None, []
         if _signed_in(server):
             self.refresh_account()
