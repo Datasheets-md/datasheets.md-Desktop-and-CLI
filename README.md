@@ -17,7 +17,10 @@ irm https://raw.githubusercontent.com/Datasheets-md/datasheets.md-Desktop-and-CL
 
 Both install the desktop app and the CLI for your user with a private uv and
 Python in `~\.datasheets-md`, and offer to remove any other dsmd install first.
-Running either again upgrades. The setup also installs the SQLite ODBC driver
+Running either again installs the latest release from a clean start:
+saved sign-ins and settings (kept in that folder) are removed, as they are on
+uninstall. `dsmd update` and the app's Update button keep them. Working copies
+are never touched. The setup also installs the SQLite ODBC driver
 KiCad needs for `datasheets.kicad_dbl` when it is missing (x64 and ARM64 Windows;
 Windows asks for admin rights for that step only). See `packaging/windows/install.ps1`.
 
@@ -89,7 +92,7 @@ Every command takes `--json`, `--quiet` and `-C <dir>`. Exit codes: `0` ok,
 `1` error, `2` done but with conflicts or stale/rejected parts.
 
 `DSMD_SERVER` (or `--server`) points at another instance, e.g.
-`https://api-dev.datasheets.md`.
+`https://api.example.com`.
 
 ## The working copy
 

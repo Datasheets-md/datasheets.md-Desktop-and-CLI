@@ -60,6 +60,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'      # pip show's "not found" goes to stderr
           python -m pip install -q datasheets-md
+          # An earlier install's sign-in to another server, and a working copy in the same folder
+          $dir = "$HOME\.datasheets-md"
+          New-Item -ItemType Directory -Force "$dir\my-parts\.dsmd" | Out-Null
+          Set-Content "$dir\credentials.json" '{"servers": {}, "default_server": "https://old-server.example"}'
+          Set-Content "$dir\gui.json" '{"server": "https://old-server.example"}'
+          Set-Content "$dir\my-parts\dsmd.toml" 'mine'
           & packaging\windows\install.ps1 -Yes
           if ($LASTEXITCODE) { throw "install failed" }
           python -m pip show -q datasheets-md 2>$null
@@ -67,6 +73,10 @@ jobs:
           if (-not (Test-Path "$HOME\.datasheets-md\bin\dsmd-gui.exe")) { throw "no dsmd-gui.exe" }
           if (-not (Test-Path "$([Environment]::GetFolderPath('Programs'))\datasheets.md Desktop.lnk")) { throw "no Start menu shortcut" }
           & "$HOME\.datasheets-md\bin\dsmd.exe" --version
+          if ((Test-Path "$dir\credentials.json") -or (Test-Path "$dir\gui.json")) { throw "the old sign-in is still there" }
+          if (-not (Test-Path "$dir\my-parts\dsmd.toml")) { throw "the working copy is gone" }
+          $server = & "$dir\uv\tools\datasheets-md-gui\Scripts\python.exe" -c "from datasheets_md import auth; print(auth.default_server())"
+          if ($server -ne 'https://api.datasheets.md') { throw "a clean install connects to $server" }
 
       - name: The ODBC driver opens a SQLite file from 64-bit and 32-bit programs
         run: |
@@ -91,7 +101,10 @@ jobs:
 
       - name: Uninstall
         run: |
+          Set-Content "$HOME\.datasheets-md\credentials.json" '{}'
           & packaging\windows\install.ps1 -Uninstall
+          if (Test-Path "$HOME\.datasheets-md\credentials.json") { throw "the sign-in is still there" }
+          if (-not (Test-Path "$HOME\.datasheets-md\my-parts\dsmd.toml")) { throw "the working copy is gone" }
           if (Test-Path "$HOME\.datasheets-md\bin") { throw "bin is still there" }
 
   build:
@@ -105,6 +118,9 @@ jobs:
           pattern: odbc-*
           path: packaging/windows/odbc
           merge-multiple: true
+
+      - name: No development address in the installer
+        run: python packaging/check_release.py packaging
 
       - name: Build dsmd-setup-<version>.exe
         id: setup
@@ -130,6 +146,35 @@ jobs:
               if ($id -ne 'md.datasheets.desktop') { throw "$dir\datasheets.md Desktop.lnk has AppUserModelID '$id'" }
           }
           if (-not (Get-ItemProperty 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\SQLite3 ODBC Driver' -ErrorAction SilentlyContinue)) { throw "no ODBC driver" }
+
+      - name: Set up over the first released setup and its old sign-in, it starts clean; uninstalled, nothing is left
+        shell: powershell
+        run: |
+          $dir = "$HOME\.datasheets-md"
+          function Uninstall { Start-Process "$dir\installer\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait; Start-Sleep 5 }
+          function Remember {
+              Set-Content "$dir\credentials.json" '{"servers": {"https://old-server.example": {}}, "default_server": "https://old-server.example"}'
+              Set-Content "$dir\gui.json" '{"server": "https://old-server.example"}'
+          }
+          function Assert-Forgotten($when) {
+              foreach ($f in 'credentials.json', 'gui.json') { if (Test-Path "$dir\$f") { throw "$f is still there after $when" } }
+          }
+          Uninstall
+          $old = "$env:RUNNER_TEMP\old-setup.exe"
+          Invoke-WebRequest 'https://github.com/Datasheets-md/datasheets.md-Desktop-and-CLI/releases/download/v3.0.7/dsmd-setup-0.0.2.exe' -OutFile $old -UseBasicParsing
+          Start-Process $old '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
+          Remember
+          $python = "$dir\uv\tools\datasheets-md-gui\Scripts\python.exe"
+          $server = & $python -c "from datasheets_md import auth; print(auth.default_server())"
+          if ($server -ne 'https://old-server.example') { throw "the old sign-in was not read: $server" }
+          Start-Process packaging\windows\Output\dsmd-setup-${{ steps.setup.outputs.version }}.exe '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
+          Assert-Forgotten 'the new setup'
+          $server = & $python -c "from datasheets_md import auth; print(auth.default_server())"
+          if ($server -ne 'https://api.datasheets.md') { throw "after the new setup it connects to $server" }
+          Remember
+          Uninstall
+          Assert-Forgotten 'the uninstall'
+          if (Test-Path "$dir\bin") { throw "bin is still there" }
 
       - uses: actions/upload-artifact@v4
         with:
