@@ -3,12 +3,29 @@ name: Windows installer
 # dsmd-setup.exe installs the latest release from PyPI, so it is rebuilt only when
 # the installer changes, not per release. It bundles the SQLite ODBC driver, built
 # here for every Windows architecture (upstream publishes no ARM64 build).
+#
+# A push builds and tests it unsigned. Signing (Azure Artifact Signing, OIDC, no stored key)
+# runs in the GitHub environment `code-signing`, whose reviewer approves each run:
+#   dispatch with `sign`     -> a signed setup as the run's artifact, nothing published
+#   tag installer-<version>  -> signed, and published: its own GitHub Release, and the file
+#                               behind the address that never changes,
+#                               releases/download/installer/dsmd-setup.exe
+# A dsmd release (tag v*) does neither.
 
 on:
   workflow_dispatch:
+    inputs:
+      sign:
+        description: Sign the setup (publishes nothing)
+        type: boolean
+        default: false
   push:
-    branches: ['**']      # no tags: GitHub ignores `paths` for them, so every release rebuilt it
+    branches: ['**']
+    tags: ['installer-*']      # not v*: GitHub ignores `paths` for tags, so every dsmd release rebuilt it
     paths: ['packaging/windows/**', '.github/workflows/installer.yml']
+
+permissions:
+  contents: read
 
 jobs:
   odbc-driver:
@@ -110,6 +127,8 @@ jobs:
   build:
     needs: smoke-test
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.setup.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -128,6 +147,7 @@ jobs:
         run: |
           $version = [regex]::Match((Get-Content -Raw packaging\windows\dsmd-setup.iss), '#define InstallerVersion "([^"]+)"').Groups[1].Value
           if (-not $version) { throw "no InstallerVersion in dsmd-setup.iss" }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "installer-$version") { throw "tag $env:GITHUB_REF_NAME, but the installer is $version" }
           "version=$version" >> $env:GITHUB_OUTPUT
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; if ($LASTEXITCODE) { throw "choco failed" } }
@@ -178,5 +198,91 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dsmd-setup-${{ steps.setup.outputs.version }}
+          name: dsmd-setup-${{ steps.setup.outputs.version }}-unsigned
           path: packaging/windows/Output/dsmd-setup-${{ steps.setup.outputs.version }}.exe
+
+  sign:
+    if: github.ref_type == 'tag' || inputs.sign
+    needs: build
+    runs-on: windows-latest
+    environment: code-signing
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      SETUP: ${{ github.workspace }}\dsmd-setup-${{ needs.build.outputs.version }}.exe
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dsmd-setup-${{ needs.build.outputs.version }}-unsigned
+
+      # Actions that see the signing identity are pinned to a commit
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e      # v3.1.1
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82      # v2.0.0
+        with:
+          endpoint: https://plc.codesigning.azure.net/
+          signing-account-name: datasheets-md
+          certificate-profile-name: datasheets-md-desktop
+          files: ${{ env.SETUP }}
+          file-digest: SHA256
+          # The certificate lives three days; the timestamp keeps the signature valid after that
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: datasheets.md Desktop
+          description-url: https://datasheets.md
+          # Only azure/login's sign-in
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+
+      - name: Windows trusts the signature, it is ours and timestamped, and the setup still installs
+        shell: powershell
+        run: |
+          $s = Get-AuthenticodeSignature $env:SETUP
+          $s | Format-List Status, StatusMessage, SignerCertificate, TimeStamperCertificate
+          if ($s.Status -ne 'Valid') { throw "signature: $($s.Status)" }
+          if ($s.SignerCertificate.Subject -notlike 'CN=Plinsburg Tech*') { throw "signed by $($s.SignerCertificate.Subject)" }
+          if (-not $s.TimeStamperCertificate) { throw "no timestamp" }
+          Start-Process $env:SETUP '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
+          if (-not (Test-Path "$HOME\.datasheets-md\bin\dsmd-gui.exe")) { throw "no dsmd-gui.exe" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dsmd-setup-${{ needs.build.outputs.version }}
+          path: ${{ env.SETUP }}
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dsmd-setup-${{ needs.build.outputs.version }}
+
+      # Never "latest": that stays the newest dsmd release
+      - name: Release installer-<version>, then replace the file at the fixed address
+        run: |
+          gh release create "installer-$VERSION" "dsmd-setup-$VERSION.exe" --verify-tag --latest=false \
+            --title "Windows installer $VERSION" \
+            --notes "Installs the newest datasheets.md Desktop from PyPI. Signed by Plinsburg Tech. sp. z o.o."
+          cp "dsmd-setup-$VERSION.exe" dsmd-setup.exe
+          gh release view installer >/dev/null 2>&1 || gh release create installer --target "$GITHUB_SHA" --latest=false \
+            --title "Windows installer (current version)" --notes "Always the newest Windows installer; each version has its own release."
+          gh release upload installer dsmd-setup.exe --clobber

@@ -5,7 +5,7 @@
 
 ; The installer's own version, separate from dsmd's (it installs whatever PyPI has).
 ; Bump it for every installer change; it names the .exe and the CI artifact.
-#define InstallerVersion "0.0.3"
+#define InstallerVersion "1.0.0"
 
 [Setup]
 AppId={{6B0E2C1D-5F4A-4E8B-9C3D-2A7F1E9B4D60}
