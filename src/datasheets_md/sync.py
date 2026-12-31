@@ -6,6 +6,7 @@ for progress lines, and returns plain data the CLI prints (or serialises with
 """
 import difflib
 import io
+import itertools
 import json
 import os
 import shutil
@@ -17,6 +18,7 @@ import yaml
 
 from . import __version__, documents, library
 from .http import ApiError
+from .progress import Steps
 from .staged import LibraryInUse
 from .merge import has_conflict, merge
 from .repo import MARKDOWN, Repo, RepoError
@@ -24,6 +26,7 @@ from .repo import MARKDOWN, Repo, RepoError
 SYNC = "/workspace/sync"
 BATCH_FILES = 100
 BATCH_PARTS = 20
+PARALLEL = 4            # batches of files, or PDFs, asked for at a time
 SETTINGS_DIR = "settings/"     # every file under it is editable; the server lists them
 MAPPINGS_DIR = "settings/mappings"
 PINS, CAD = "pins.csv", "cad.yaml"
@@ -63,13 +66,29 @@ def _say_pending(manifest, say):
         say(f"The server is still recording {manifest['pending']} changed part(s); pull again in a minute to get them.")
 
 
+def _ahead(call, items):
+    """`call(item)` for each of `items`, in order, PARALLEL at a time and no further ahead of the
+    caller than that. Stopping early drops the ones still queued."""
+    pool, waiting, items = ThreadPoolExecutor(PARALLEL), [], iter(items)
+    try:
+        while True:
+            waiting += [pool.submit(call, item) for item in itertools.islice(items, PARALLEL - len(waiting))]
+            if not waiting:
+                return
+            yield waiting.pop(0).result()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 def _download(client, paths, say=_quiet):
     """Yield {path: {etag, content}} for BATCH_FILES paths at a time, so a caller can
-    put each batch on disk before asking for the next."""
-    for start in range(0, len(paths), BATCH_FILES):
-        chunk = paths[start:start + BATCH_FILES]
-        yield client.post(f"{SYNC}/files/", {"paths": chunk})["files"]
-        say(f"  downloaded {min(start + BATCH_FILES, len(paths))}/{len(paths)} files")
+    put each batch on disk as it arrives."""
+    starts = range(0, len(paths), BATCH_FILES)
+    batches = _ahead(lambda start: client.post(f"{SYNC}/files/", {"paths": paths[start:start + BATCH_FILES]})["files"], starts)
+    steps = Steps(say, "downloaded", len(paths), " files")
+    for start, files in zip(starts, batches):
+        yield files
+        steps(min(start + BATCH_FILES, len(paths)))
 
 
 def _markdown(client, folders, say=_quiet):
@@ -95,6 +114,7 @@ def _markdown(client, folders, say=_quiet):
                       if n.startswith(IMAGES + "/") and not n.endswith("/")}
             return folder, (archive.read(md).decode("utf-8"), images)
     pool = ThreadPoolExecutor(max_workers=8)
+    steps = Steps(say, "datasheets", len(folders), every=1 if len(folders) <= 20 else 10)
     try:
         futures = {pool.submit(one, folder, sheet) for folder, sheet in folders.items()}
         for done, future in enumerate(as_completed(futures), 1):
@@ -102,8 +122,7 @@ def _markdown(client, folders, say=_quiet):
             folder, got = future.result()
             if got:
                 yield (folder, *got)
-            if len(folders) <= 20 or done % 10 == 0 or done == len(folders):
-                say(f"  datasheets {done}/{len(folders)}")
+            steps(done)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
@@ -199,20 +218,25 @@ def _sync_pdfs(repo, client, manifest, say=_quiet):
     for folder in [f for f, kept in have.items() if listed.get(f, {}).get("name") != kept["name"]]:
         repo.working(f"{folder}/{have.pop(folder)['name']}").unlink(missing_ok=True)
     todo = {f: pdf for f, pdf in listed.items() if have.get(f, {}).get("etag") != pdf["etag"]}
-    for done, (folder, pdf) in enumerate(todo.items(), 1):
+
+    def one(pdf):
         try:
-            resp = client.get(f"/workspace/components/{pdf['part']}/download-pdf/", raw=True,
+            return client.get(f"/workspace/components/{pdf['part']}/download-pdf/", raw=True,
                               params={"document_uuid": pdf["document"]} if pdf.get("document") else None)
         except ApiError as exc:
             if exc.status == 404:
-                continue
+                return None
             raise
+    steps = Steps(say, "PDFs", len(todo), every=1 if len(todo) <= 20 else 10)
+    for done, ((folder, pdf), resp) in enumerate(zip(todo.items(), _ahead(one, todo.values())), 1):
+        if resp is None:
+            continue
         target = repo.working(f"{folder}/{pdf['name']}")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(resp.content)
         have[folder] = {"name": pdf["name"], "etag": pdf["etag"]}
-        if len(todo) <= 20 or done % 10 == 0 or done == len(todo):
-            say(f"  PDFs {done}/{len(todo)}")
+        steps(done)
+        if done % 10 == 0:
             repo.save()
     repo.save()
     return len(have)
@@ -544,8 +568,9 @@ def pull(repo, client, *, rebuild_library=False, say=_quiet):
     repo.state["renderer"] = manifest["renderer"]
     repo.state["cursor"] = manifest.get("cursor")
     repo.state["cad_epoch"] = manifest.get("cad_epoch")
-    # a delta lists only what moved; a full manifest (sparse copy, older server) re-reads every part's CAD
-    _mark_library(repo, revised if manifest["delta"] else None, gone)
+    # a server without revisions cannot say what moved: every part's CAD is read again
+    told = manifest["delta"] or all(p.get("revision") is not None for p in manifest["parts"])
+    _mark_library(repo, revised if told else None, gone)
     repo.save()
     shutil.rmtree(repo.dot / "incoming", ignore_errors=True)
     changed = summary["changed_files"] or summary["new_parts"] or summary["removed_parts"] or dropped
@@ -656,7 +681,7 @@ def _mark_library(repo, changed, gone=()):
 def build_library(repo, client, say=_quiet):
     """`library_pending` stays set until a build finishes, so the next pull tries again. Only
     the parts `_mark_library` noted are re-read, unless the server's cad_epoch moved since the
-    last build or none finished (Redmine #1240)."""
+    last build or none finished (Redmine #1240). A sparse copy's library holds its own parts only."""
     cfg, formats = repo.config(), library_formats(repo)
     tool = repo.state.get("workspace_cad_tool")
     if cfg["cad"] == "workspace" and tool and tool not in library.CAD_FORMATS:
@@ -675,7 +700,8 @@ def build_library(repo, client, say=_quiet):
         result = library.build(client, str(repo.working(LIBRARY_DIR)), components=components,
                                formats=formats, sqlite=cfg["sqlite"],
                                cache_dir=str(repo.dot / "cache"), say=say,
-                               delta={"epoch": repo.state.get("cad_epoch"), **dirty})
+                               delta={"epoch": repo.state.get("cad_epoch"), **dirty,
+                                      **({"only": sorted(repo.parts())} if repo.state.get("sparse") else {})})
     except LibraryInUse as exc:
         built["library"] = exc.files
         repo.state["library_waiting"] = {"file": exc.name, "dirty": repo.state.get("library_dirty"), "built": built}
@@ -886,6 +912,31 @@ class PushRefused(RepoError):
 
 
 def push(repo, client, message, say=_quiet, rerun=False):
+    """`_push`, and what became of a push whose answer got lost. Sent again, a push the server had
+    stored comes back as stale: a pull tells which parts it did store. Those are `applied`, with
+    `late`; the pull's report is `recovered`."""
+    client.retried = False
+    try:
+        result = _push(repo, client, message, say, rerun)
+    except ApiError as exc:
+        repo.save()                 # what the earlier requests stored
+        if exc.status not in (0, 502, 503, 504):
+            raise
+        raise ApiError(f"{exc}. The server may have stored the push all the same: run dsmd pull when it answers again. "
+                       "What was stored then no longer shows as changed; push the rest again", exc.status, exc.code) from None
+    if client.retried and result["stale"]:
+        say("The answer to this push got lost once; pulling to see what the server stored...")
+        result["recovered"] = pull(repo, client, say=say)
+        now = status(repo)
+        left = {p["uuid"] for p in now["parts"]} | {row["path"] for row in now["settings"] + now["datasheets"]}
+        left |= {row["path"].rsplit("/", 1)[0] for row in now["families"]}
+        stored = [row for row in result["stale"] if row.get("uuid", row["path"]) not in left]
+        result["stale"] = [row for row in result["stale"] if row not in stored]
+        result["applied"] += [{**row, "late": True} for row in stored]
+    return result
+
+
+def _push(repo, client, message, say, rerun):
     """`rerun`: the server also reads the family's parts again, from the datasheet and every
     additional document, once the PDFs this push uploads are digitised."""
     _require_finished(repo)
@@ -960,6 +1011,8 @@ def push(repo, client, message, say=_quiet, rerun=False):
             line = {"uuid": uuid, "path": entry["path"], "errors": outcome.get("errors") or []}
             if outcome.get("upstream"):
                 line["upstream"] = outcome["upstream"]
+            if outcome.get("notes"):
+                line["notes"] = outcome["notes"]     # what the server says about an applied push
             result.setdefault(outcome["status"], []).append(line)
             if outcome["status"] != "applied":
                 continue

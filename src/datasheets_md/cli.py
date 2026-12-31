@@ -191,7 +191,8 @@ def cmd_push(args, out):
             if r.get("rerun") is False:
                 lines.append(f"warning   {r['path']}: this server cannot read the parts again")
             continue
-        lines.append(f"applied   {r['path']}")
+        lines.append(f"applied   {r['path']}" + (" (stored, though the answer got lost)" if r.get("late") else ""))
+        lines += [f"note      {r['path']}: {text}" for text in r.get("notes") or []]
         note = r.get("upstream")
         if note and note["touched"]:
             lines.append(f"WARNING   {r['path']}: this push changed rows its public part also changed and that wait "
@@ -207,6 +208,9 @@ def cmd_push(args, out):
         pulled = result["pull"]
         lines.append(f"pulled    {pulled['new_parts']} new parts (rows added to ordering.csv)")
         lines += [f"warning   {w}" for w in pulled["warnings"]]
+    if result.get("recovered"):
+        lines += [f"CONFLICT  {c['path']} ({c['conflicts']} rows)" for c in result["recovered"]["conflicts"]]
+        lines += [f"warning   {w}" for w in result["recovered"]["warnings"]]
     if result.get("library_error"):
         lines.append(f"warning   {result['library_error']}")
     out.result(result, "\n".join(lines) or "Nothing to push.")

@@ -1,7 +1,7 @@
 # Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/),
-certificate by [SignPath Foundation](https://signpath.org/).
+Signed with [Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/),
+certificate issued to Plinsburg Tech. sp. z o.o. Installers before 1.0.0 are not signed.
 
 ## What is signed
 
@@ -16,7 +16,7 @@ from this repository's source are signed; nothing built elsewhere or by hand.
 - Approvers: Dennis Yaskevich
 
 Every signing request is approved by an approver. All team members use
-multi-factor authentication on GitHub and SignPath.
+multi-factor authentication on GitHub and Azure.
 
 ## Privacy
 

@@ -5,7 +5,7 @@
 
 ; The installer's own version, separate from dsmd's (it installs whatever PyPI has).
 ; Bump it for every installer change; it names the .exe and the CI artifact.
-#define InstallerVersion "0.0.2"
+#define InstallerVersion "1.0.0"
 
 [Setup]
 AppId={{6B0E2C1D-5F4A-4E8B-9C3D-2A7F1E9B4D60}
@@ -54,6 +54,11 @@ Filename: "{%USERPROFILE}\.datasheets-md\bin\dsmd-gui.exe"; Description: "Start 
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install.ps1"" -Uninstall -Yes"; Flags: runhidden; RunOnceId: "dsmd"
+
+[UninstallDelete]
+Type: files; Name: "{app}\install.log"
+Type: dirifempty; Name: "{app}"
+Type: dirifempty; Name: "{%USERPROFILE}\.datasheets-md"
 
 [Code]
 // install.ps1 runs hidden, its output streamed into a box on the Installing page
