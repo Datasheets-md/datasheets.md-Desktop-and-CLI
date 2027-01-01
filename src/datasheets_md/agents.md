@@ -260,6 +260,19 @@ the others its dimensions as `min` / `nom` / `max` or `value`, in `unit`.
   `top`) a group is on top. A group with a hole is on both sides already and takes no
   `bottom`. In `cad.yaml` the same key goes under `footprint.generated.housing`
   (`padSide5: bottom`). A setting the footprint does not have is refused by name.
+- Unplated holes (a connector's locating bosses): a pad group of their own with
+  `package:leadKind<group number>` `mounting-hole`, `holeDiameter` (the finished hole) and
+  `padPosition`. Give it no `numbers` and add no pin to `pins.csv`: the hole has no copper
+  and no pin. For a slot give `holeWidth` and `holeHeight` instead of `holeDiameter`. In
+  `cad.yaml`, under `footprint.generated.housing`:
+
+      leadKind3: mounting-hole
+      holeDiameter3: 1.1
+      padPosition3: -11.1, 1.5
+
+  To turn a plated hole with an extra pin into one, change its `leadKind`, delete its
+  `numbers` and `padDiameter`, and in the same push take the pin out of `pins.csv` and
+  `footprint.pad_map`.
 - A value read from the datasheet cannot be emptied, only replaced. `null` on a value
   you typed brings the datasheet's back.
 - Change `package:pattern` when the drawing is another type of package
