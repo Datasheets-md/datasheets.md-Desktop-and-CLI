@@ -245,6 +245,21 @@ the others its dimensions as `min` / `nom` / `max` or `value`, in `unit`.
   `padPosition1` (`"x, y, x, y"`), `numbers1` (`"1,2,3"`) and `leadSide1` (`left`, `right`,
   `top`, `bottom`) are yours to change too. A package read from a bottom view is turned by
   changing the sign of its x places and swapping `left` and `right`.
+- Pads on the bottom of the board (an edge-mount connector's ground legs): give them a pad
+  group of their own and set `package:padSide<group number>` to `bottom`. The legs of a group
+  2 repeated below are group 5 with the same `numbers`, `padPosition`, `padWidth` and
+  `padHeight`, and `padSide5` `bottom`:
+
+      {"k": "package:numbers5", "section": "package_dimensions", "name": "Terminal numbers", "value": "2,2"}
+      {"k": "package:padPosition5", "section": "package_dimensions", "name": "Positions", "value": "-4.38, 2.54, 4.38, 2.54"}
+      {"k": "package:padWidth5", "section": "package_dimensions", "name": "Pad width", "value": 2.41}
+      {"k": "package:padHeight5", "section": "package_dimensions", "name": "Pad height", "value": 5.08}
+      {"k": "package:padSide5", "section": "package_dimensions", "name": "Board side", "value": "bottom"}
+
+  Places are always read in the top view, for the bottom pads too. Without `padSide` (or with
+  `top`) a group is on top. A group with a hole is on both sides already and takes no
+  `bottom`. In `cad.yaml` the same key goes under `footprint.generated.housing`
+  (`padSide5: bottom`). A setting the footprint does not have is refused by name.
 - A value read from the datasheet cannot be emptied, only replaced. `null` on a value
   you typed brings the datasheet's back.
 - Change `package:pattern` when the drawing is another type of package
